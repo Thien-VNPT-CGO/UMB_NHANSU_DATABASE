@@ -10,7 +10,6 @@ import {
 import { ISheetsRepository } from '../repositories/sheets.interface.js';
 import { hashPassword, hashPin, isBcryptHash, verifyPassword, verifyPin } from './password.service.js';
 import { isPinRotationDue } from './pin-rotation.service.js';
-import { canonicalPhone } from './employees.service.js';
 
 const DEFAULT_FALLBACK_JWT_SECRET =
   'ubm-milk-hr-system-jwt-production-secret-key-2026-secure-random-token-v5';
@@ -162,6 +161,75 @@ export function sanitizeAdmin(admin: any) {
   return rest;
 }
 
+type AccountLike = {
+  account_id: string;
+  employee_id: string;
+  phone_normalized?: string;
+  account_status?: string;
+  pin_hash?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+/** Bỏ các dòng lặp của CÙNG một tài khoản (Sheets/DB cũ có thể nạp trùng). */
+function dedupeEmployeeAccounts<T extends AccountLike>(accounts: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const a of accounts) {
+    const key = String(a?.account_id || `${a?.employee_id || ''}|${a?.phone_normalized || ''}`);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(a);
+  }
+  return out;
+}
+
+function employeeIsLocked(emp: any): boolean {
+  return !!emp && (emp.account_locked === true || String(emp.account_status || '').toUpperCase() === 'LOCKED');
+}
+
+function accountIsLocked(account: AccountLike, employeeById: Map<string, any>): boolean {
+  return String(account.account_status || '').toUpperCase() === 'LOCKED'
+    || employeeIsLocked(employeeById.get(String(account.employee_id)));
+}
+
+function employeeIsTerminated(emp: any): boolean {
+  return !!emp && String(emp.employment_status || '').toUpperCase() === 'TERMINATED';
+}
+
+const EMPLOYMENT_RANK: Record<string, number> = {
+  OFFICIAL: 3,
+  PROBATION: 2,
+  PRE_ONBOARDING: 1,
+};
+
+/**
+ * Nhiều hồ sơ trùng SĐT + trùng PIN (thường do dữ liệu cũ bị nhân đôi khi
+ * migrate): chọn hồ sơ đang hoạt động, giai đoạn cao nhất và cập nhật mới
+ * nhất để nhân viên vẫn đăng nhập được. HR vẫn nhận audit để đối soát/merge.
+ */
+function pickBestDuplicateAccount<T extends AccountLike>(
+  matched: T[],
+  employeeById: Map<string, any>,
+): T | null {
+  const eligible = matched.filter(a => {
+    const emp = employeeById.get(String(a.employee_id));
+    return !accountIsLocked(a, employeeById) && !!emp && !employeeIsTerminated(emp);
+  });
+  if (eligible.length === 0) return null;
+  return [...eligible].sort((a, b) => {
+    const ea = employeeById.get(String(a.employee_id));
+    const eb = employeeById.get(String(b.employee_id));
+    const rankDiff = (EMPLOYMENT_RANK[String(eb?.employment_status || '').toUpperCase()] || 0)
+      - (EMPLOYMENT_RANK[String(ea?.employment_status || '').toUpperCase()] || 0);
+    if (rankDiff !== 0) return rankDiff;
+    const ua = Date.parse(String(a.updated_at || a.created_at || '')) || 0;
+    const ub = Date.parse(String(b.updated_at || b.created_at || '')) || 0;
+    if (ua !== ub) return ub - ua;
+    return String(a.account_id).localeCompare(String(b.account_id));
+  })[0];
+}
+
 export class AuthService {
   constructor(private repo: ISheetsRepository) {}
 
@@ -185,20 +253,22 @@ export class AuthService {
       throw new Error(ERROR_CODES.ACCOUNT_NOT_FOUND);
     }
 
-    const accounts = await this.repo.findAccountByPhone(normalized);
+    const foundAccounts = await this.repo.findAccountByPhone(normalized);
+    // Cùng 1 tài khoản có thể bị nạp lặp từ Sheets/DB cũ -> không được coi là
+    // "trùng 2 hồ sơ" chỉ vì lặp dữ liệu của chính nó.
+    const accounts = dedupeEmployeeAccounts(foundAccounts);
 
     if (accounts.length === 0) {
       throw new Error(ERROR_CODES.ACCOUNT_NOT_FOUND);
     }
-    // Kiểm tra hồ sơ nhân viên có bị khóa không
+    // Nạp hồ sơ nhân viên 1 lần: dùng để xét khóa + chọn hồ sơ khi trùng SĐT.
     const employees = await this.repo.listEmployees().catch(() => []);
-    const emp = employees.find((e: any) => canonicalPhone(e.phone_normalized || '') === canonicalPhone(normalized));
-    if (emp && ((emp as any).account_locked === true || (emp as any).account_status === 'LOCKED')) {
-      throw new Error('ACCOUNT_LOCKED');
-    }
+    const employeeById = new Map<string, any>(
+      employees.map((e: any) => [String(e.employee_id), e]),
+    );
 
     // Toàn bộ tài khoản của SĐT này bị HR khóa -> báo rõ (không báo sai PIN oan).
-    if (accounts.every(a => (a as any).account_status === 'LOCKED')) {
+    if (accounts.every(a => accountIsLocked(a, employeeById))) {
       throw new Error('ACCOUNT_LOCKED');
     }
 
@@ -206,34 +276,41 @@ export class AuthService {
     // tài khoản nào thì vào tài khoản đó, khỏi cần HR đối soát tay.
     // (Kẻ chỉ biết SĐT mà không biết PIN vẫn không vào được.)
     let account = accounts[0];
+    let duplicatePinMatch = false;
     if (accounts.length > 1) {
-      const matched = [];
+      const matched: typeof accounts = [];
       for (const a of accounts) {
         if (!a.pin_hash || !pinInput) continue;
         if (await verifyPin(pinInput, a.pin_hash)) matched.push(a);
       }
-      if (matched.length === 1) {
-        account = matched[0];
-      } else if (matched.length === 0) {
+      if (matched.length === 0) {
         // Không lộ có bao nhiêu tài khoản: báo sai PIN như bình thường.
         throw new Error('INVALID_PIN');
+      }
+      if (matched.length === 1) {
+        account = matched[0];
       } else {
-        // Hiếm: 2 tài khoản trùng cả SĐT lẫn PIN -> vẫn cần HR đối soát.
-        throw new Error(ERROR_CODES.DUPLICATE_PHONE_NEEDS_HR);
+        // Dữ liệu cũ có thể có nhiều hồ sơ trùng cả SĐT lẫn PIN (VD: 1 người
+        // bị nhân đôi khi migrate). Tự chọn hồ sơ đang hoạt động để không
+        // khóa tài khoản oan; ghi audit để HR đối soát/merge sau.
+        const best = pickBestDuplicateAccount(matched, employeeById);
+        if (!best) {
+          const allLocked = matched.every(a => accountIsLocked(a, employeeById));
+          throw new Error(allLocked ? 'ACCOUNT_LOCKED' : ERROR_CODES.EMPLOYMENT_NOT_ELIGIBLE);
+        }
+        account = best;
+        duplicatePinMatch = true;
       }
     }
 
     // Không còn luồng kích hoạt/khóa: SĐT + PIN hợp lệ là đăng nhập được.
 
     // Tài khoản hoặc nhân viên bị HR khóa: chặn ngay
-    if ((account as any).account_status === 'LOCKED' || (emp as any)?.account_locked === true || (emp as any)?.account_status === 'LOCKED') {
+    if (accountIsLocked(account, employeeById)) {
       throw new Error('ACCOUNT_LOCKED');
     }
     // PIN do HR cấp — chặn ké tài khoản chỉ biết SĐT.
     if (!account.pin_hash) {
-      if ((account as any).account_status === 'LOCKED' || (emp as any)?.account_locked === true || (emp as any)?.account_status === 'LOCKED') {
-        throw new Error('ACCOUNT_LOCKED');
-      }
       throw new Error('PIN_NOT_SET');
     }
     // KHÔNG tự reset PIN: PIN cũ vẫn giữ nguyên hiệu lực. Khi tới hạn đổi PIN,
@@ -258,7 +335,7 @@ export class AuthService {
     if (!employee || employee.employment_status === 'TERMINATED') {
       throw new Error(ERROR_CODES.EMPLOYMENT_NOT_ELIGIBLE);
     }
-    if ((employee as any).account_locked === true || (employee as any).account_status === 'LOCKED') {
+    if (employeeIsLocked(employee)) {
       throw new Error('ACCOUNT_LOCKED');
     }
 
@@ -296,8 +373,25 @@ export class AuthService {
       action: 'LOGIN_PHONE_SUCCESS',
       target_entity: 'TAI_KHOAN_NHAN_VIEN',
       target_id: account.account_id,
-      details: `Phone ${normalized} logged in as ${employee.employment_status}`,
+      details: `Phone ${normalized} logged in as ${employee.employment_status}`
+        + (duplicatePinMatch
+          ? ` (auto-picked among ${accounts.length} duplicate profiles sharing phone+PIN; HR reconciliation needed)`
+          : ''),
     });
+
+    // Trùng SĐT + PIN: không chặn đăng nhập, nhưng để lại vết rõ ràng cho HR.
+    if (duplicatePinMatch) {
+      await this.repo.recordAuditLog({
+        log_id: `LOG_${Date.now()}_DUP_PHONE`,
+        actor_id: 'SYSTEM',
+        actor_role: 'SYSTEM',
+        action: 'LOGIN_DUPLICATE_PHONE_AUTO_RESOLVED',
+        target_entity: 'TAI_KHOAN_NHAN_VIEN',
+        target_id: account.account_id,
+        details: `SĐT ${normalized} có ${accounts.length} hồ sơ trùng SĐT+PIN; tự chọn tài khoản ${account.account_id} `
+          + `(NV ${employee.employee_id} - ${employee.full_name}). Cần HR đối soát/gộp hồ sơ.`,
+      }).catch(() => null);
+    }
 
     return {
       token,
@@ -317,14 +411,16 @@ export class AuthService {
     }
     const normalized = normalizePhone(phoneInput);
     if (!normalized) return false;
-    const accounts = await this.repo.findAccountByPhone(normalized);
+    const accounts = dedupeEmployeeAccounts(await this.repo.findAccountByPhone(normalized));
     const employees = await this.repo.listEmployees().catch(() => []);
-    const emp = employees.find((e: any) => canonicalPhone(e.phone_normalized || '') === canonicalPhone(normalized));
+    const employeeById = new Map<string, any>(
+      employees.map((e: any) => [String(e.employee_id), e]),
+    );
 
-    // Nếu tài khoản hoặc hồ sơ bị khóa: từ chối với ACCOUNT_LOCKED
-    const isEmpLocked = !!(emp && ((emp as any).account_locked === true || (emp as any).account_status === 'LOCKED'));
-    const isAllAccsLocked = accounts.length > 0 && accounts.every(a => (a as any).account_status === 'LOCKED');
-    if (isEmpLocked || isAllAccsLocked) {
+    // Chỉ chặn khi TẤT CẢ tài khoản/hồ sơ của SĐT này bị khóa. Trường hợp có
+    // 1 hồ sơ trùng bị khóa nhưng hồ sơ còn lại đang hoạt động thì vẫn cho sang
+    // bước nhập PIN (bước sau sẽ chọn đúng tài khoản đang hoạt động).
+    if (accounts.length > 0 && accounts.every(a => accountIsLocked(a, employeeById))) {
       throw new Error('ACCOUNT_LOCKED');
     }
 

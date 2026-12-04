@@ -1012,6 +1012,8 @@ export function App() {
 
   // Sub-tabs for Module 3: PIN & Tài Khoản Nhân Viên (Mặc định 'ALL' để luôn hiển thị đầy đủ nhân sự hệ thống)
   const [activationSubTab, setActivationSubTab] = useState<'ALL' | 'PROBATION' | 'OFFICIAL' | 'VAN_PHONG' | 'XUONG' | 'SALE'>('ALL');
+  // Lọc nhanh chỉ hiện các hồ sơ đang dùng chung SĐT (nút "Quét SĐT trùng").
+  const [onlyDuplicatePhones, setOnlyDuplicatePhones] = useState(false);
 
   // Modal & Form for Module 4: Thêm Hồ Sơ Nhân Viên Mới (Ràng buộc: UBM_NV0000 random từ 0000 đến 9999)
   // Đầy đủ thông tin 1 NV mới: Cá nhân — Công việc (khối/chi nhánh) — Ngân hàng — Lương (LCB + phụ cấp).
@@ -2876,9 +2878,10 @@ export function App() {
         item.fullName?.toLowerCase().includes(query) ||
         item.displayBranch?.toLowerCase().includes(query);
 
-      return matchSubTab && matchSearch;
+      const matchDuplicate = !onlyDuplicatePhones || !!(item as any).isDuplicatePhone;
+      return matchSubTab && matchSearch && matchDuplicate;
     });
-  }, [activationDataList, activationSubTab, accountSearch]);
+  }, [activationDataList, activationSubTab, accountSearch, onlyDuplicatePhones]);
 
   const countAll = activationDataList.length;
   const countProbation = activationDataList.filter(i => i.employmentStatus === 'PROBATION').length;
@@ -2887,6 +2890,14 @@ export function App() {
   const countFactory = activationDataList.filter(i => i.group === 'XUONG').length;
   const countSales = activationDataList.filter(i => i.group === 'SALE').length;
   const pendingPinCount = activationDataList.filter(i => i.pinMustChange && i.hasPin && i.hasRealAccount).length;
+  // SĐT trùng: đếm cả số hồ sơ và số nhóm SĐT để HR biết quy mô cần đối soát.
+  const duplicateProfileCount = activationDataList.filter(i => !!(i as any).isDuplicatePhone).length;
+  const duplicatePhoneGroupCount = new Set(
+    activationDataList
+      .filter(i => !!(i as any).isDuplicatePhone)
+      .map(i => (i.phone || '').replace(/\D/g, ''))
+      .filter(Boolean),
+  ).size;
 
   // Tổng quan PIN tháng hiện tại cho Admin/HR quan sát (kỳ xoay 1-5 hàng tháng).
   const pinMonthStats = (() => {
@@ -4431,6 +4442,28 @@ export function App() {
                   Mã PIN được che mặc định ở cột Mã PIN — bấm <strong>👁 Hiện</strong> để xem (hệ thống ghi audit). NV dùng PIN để đăng nhập rồi tự đặt PIN riêng.
                 </div>
                 <button
+                  type="button"
+                  onClick={() => setOnlyDuplicatePhones(v => !v)}
+                  disabled={duplicateProfileCount === 0}
+                  title={
+                    duplicateProfileCount === 0
+                      ? 'Hệ thống tự quét realtime — hiện không có hồ sơ nào trùng SĐT.'
+                      : `${duplicatePhoneGroupCount} số điện thoại đang dùng chung cho ${duplicateProfileCount} hồ sơ. Bấm để xem nhanh.`
+                  }
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '8px',
+                    padding: '10px 16px', borderRadius: 'var(--radius-sm)',
+                    backgroundColor: duplicateProfileCount === 0 ? '#F1F5F9' : (onlyDuplicatePhones ? '#DC2626' : '#FEF2F2'),
+                    color: duplicateProfileCount === 0 ? '#94A3B8' : (onlyDuplicatePhones ? '#FFFFFF' : '#B91C1C'),
+                    fontSize: '13px', fontWeight: 800,
+                    border: duplicateProfileCount === 0 ? '1px solid #E2E8F0' : '1px solid #FCA5A5',
+                    cursor: duplicateProfileCount === 0 ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {onlyDuplicatePhones ? '✖ Bỏ lọc trùng SĐT' : `⚠️ Quét SĐT trùng (${duplicateProfileCount})`}
+                </button>
+                <button
                   onClick={() => handleBulkSendPin()}
                   disabled={pinSending || pendingPinCount === 0}
                   title={pendingPinCount === 0 ? 'Không còn PIN khởi tạo nào để gửi' : `Gửi PIN khởi tạo qua Zalo cho ${pendingPinCount} nhân viên chưa đổi PIN`}
@@ -4519,7 +4552,7 @@ export function App() {
                           <td style={{ padding: '14px 20px', fontWeight: 600 }}>
                             {item.phone}
                             {item.isDuplicatePhone && (
-                              <span title="SĐT này đang dùng chung cho nhiều hồ sơ! Hệ thống dùng mã PIN để phân biệt khi đăng nhập." style={{
+                              <span title="SĐT này đang dùng chung cho nhiều hồ sơ! Cần đối soát/gộp hồ sơ để tránh nhầm dữ liệu khi đăng nhập." style={{
                                 marginLeft: '6px',
                                 padding: '2px 7px',
                                 borderRadius: '999px',
