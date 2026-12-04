@@ -1,0 +1,143 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizeEmployeeCode,
+  normalizePhoneDigits,
+  phoneMatches,
+  roleFromLabel,
+  verifyEmployeeIdentity,
+  verifyPrivilegedRole,
+} from '../src/services/support/identity.service.js';
+import { parseAiResponse } from '../src/services/support/ai.client.js';
+import { redactSecrets } from '../src/services/support/error-buffer.js';
+import { splitTelegramText } from '../src/services/support/telegram.client.js';
+import { collectSupportDiagnostics } from '../src/services/support/diagnostics.service.js';
+import { supportSessionKey } from '../src/services/support/support-bot.service.js';
+
+const EMPLOYEES = [
+  {
+    employee_id: 'emp-1',
+    employee_code: 'UBM_NV000001',
+    full_name: 'Nguyễn Văn A',
+    phone_normalized: '0901234567',
+    employment_status: 'OFFICIAL',
+  },
+  {
+    employee_id: 'emp-2',
+    employee_code: 'UBM_NV000002',
+    full_name: 'Trần Thị B',
+    phone_normalized: '0912345678',
+    employment_status: 'TERMINATED',
+  },
+];
+
+test('normalizeEmployeeCode: nhận nhiều cách nhập Mã NV', () => {
+  assert.equal(normalizeEmployeeCode('000001'), 'UBM_NV000001');
+  assert.equal(normalizeEmployeeCode('NV1'), 'UBM_NV000001');
+  assert.equal(normalizeEmployeeCode('ubm_nv000001'), 'UBM_NV000001');
+  assert.equal(normalizeEmployeeCode(' UBM_NV000123 '), 'UBM_NV000123');
+});
+
+test('phone: chuẩn hóa +84 và so khớp 9 số cuối', () => {
+  assert.equal(normalizePhoneDigits('+84 901 234 567'), '0901234567');
+  assert.equal(phoneMatches('0901234567', '+84901234567'), true);
+  assert.equal(phoneMatches('0901234567', '0901234568'), false);
+  assert.equal(phoneMatches('123', '0901234567'), false);
+});
+
+test('verifyEmployeeIdentity: đúng Mã NV + SĐT thì thành công', () => {
+  const result = verifyEmployeeIdentity(EMPLOYEES, '000001', '0901234567');
+  assert.equal(result.ok, true);
+  assert.equal(result.employee?.employee_code, 'UBM_NV000001');
+});
+
+test('verifyEmployeeIdentity: sai SĐT / mã không tồn tại / đã nghỉ đều bị chặn', () => {
+  assert.equal(verifyEmployeeIdentity(EMPLOYEES, '000001', '0909999999').reason, 'PHONE_MISMATCH');
+  assert.equal(verifyEmployeeIdentity(EMPLOYEES, '000999', '0901234567').reason, 'EMPLOYEE_NOT_FOUND');
+  assert.equal(verifyEmployeeIdentity(EMPLOYEES, '000002', '0912345678').reason, 'EMPLOYEE_TERMINATED');
+});
+
+test('roleFromLabel: nhận diện chức vụ tiếng Việt', () => {
+  assert.equal(roleFromLabel('Kế toán'), 'FINANCE');
+  assert.equal(roleFromLabel('ke toan'), 'FINANCE');
+  assert.equal(roleFromLabel('Nhân sự'), 'HR');
+  assert.equal(roleFromLabel('Giám đốc'), 'DIRECTOR');
+  assert.equal(roleFromLabel('Admin'), 'ADMIN');
+  assert.equal(roleFromLabel('Nhân viên'), null);
+});
+
+test('verifyPrivilegedRole: bắt buộc mã truy cập khi đã cấu hình', () => {
+  const previous = process.env.SUPPORT_PRIVILEGED_ACCESS_CODE;
+  process.env.SUPPORT_PRIVILEGED_ACCESS_CODE = '246810';
+  try {
+    assert.equal(verifyPrivilegedRole('Kế toán', '000000').reason, 'INVALID_ACCESS_CODE');
+    assert.equal(verifyPrivilegedRole('Kế toán', '246810').ok, true);
+    assert.equal(verifyPrivilegedRole('Không rõ', '246810').reason, 'INVALID_ROLE');
+  } finally {
+    if (previous === undefined) delete process.env.SUPPORT_PRIVILEGED_ACCESS_CODE;
+    else process.env.SUPPORT_PRIVILEGED_ACCESS_CODE = previous;
+  }
+});
+
+test('parseAiResponse: đọc JSON thuần và JSON bọc code fence', () => {
+  const plain = parseAiResponse(JSON.stringify({
+    reply: 'Bạn kiểm tra lại ca làm giúp mình.',
+    need_more_info: true,
+    title: 'Lỗi chấm công',
+    summary: 'Không check-in được',
+    suspected_area: 'attendance',
+    severity: 'high',
+    root_cause_hypothesis: 'Sai ca',
+    fix_plan: ['Kiểm tra ca', 'Thử lại'],
+    verification_steps: ['Check-in lại'],
+    requested_info: ['Mã ca'],
+  }));
+  assert.equal(plain.need_more_info, true);
+  assert.equal(plain.suspected_area, 'ATTENDANCE');
+  assert.equal(plain.severity, 'HIGH');
+  assert.deepEqual(plain.fix_plan, ['Kiểm tra ca', 'Thử lại']);
+
+  const fenced = parseAiResponse('```json\n{"reply":"Xin chào","need_more_info":false}\n```');
+  assert.equal(fenced.reply, 'Xin chào');
+  assert.equal(fenced.need_more_info, false);
+});
+
+test('parseAiResponse: model trả văn bản thường vẫn dùng được', () => {
+  const result = parseAiResponse('Mình cần thêm ảnh chụp màn hình lỗi.');
+  assert.equal(result.reply, 'Mình cần thêm ảnh chụp màn hình lỗi.');
+  assert.equal(result.need_more_info, true);
+});
+
+test('redactSecrets: che token/key/password', () => {
+  const text = 'token=123456789:AAFakeTokenFakeTokenFake sk-abcdefghijklmnop password=abc123';
+  const redacted = redactSecrets(text);
+  assert.equal(redacted.includes('AAFakeToken'), false);
+  assert.equal(redacted.includes('sk-abcdefghijklmnop'), false);
+  assert.equal(redacted.includes('abc123'), false);
+  assert.equal(redactSecrets('SĐT 0901234567').includes('0901234567'), false);
+});
+
+test('splitTelegramText: chia nhỏ tin nhắn dài dưới 4096 ký tự', () => {
+  const parts = splitTelegramText('a'.repeat(9000), 3900);
+  assert.equal(parts.length, 3);
+  assert.ok(parts.every(part => part.length <= 3900));
+});
+
+test('collectSupportDiagnostics: không ném lỗi khi adapter rỗng', () => {
+  const result: any = collectSupportDiagnostics(null);
+  assert.equal(result.app.name, 'UBM HR');
+  assert.ok(Array.isArray(result.recent_errors));
+  assert.ok(result.generated_at);
+});
+
+test('supportSessionKey: chat riêng dùng chat ID, nhóm tách phiên theo từng user', () => {
+  assert.equal(supportSessionKey('123456', 'private', '111'), '123456');
+  assert.equal(supportSessionKey('-1001234567890', 'supergroup', '111'), '-1001234567890:u111');
+  assert.equal(supportSessionKey('-1001234567890', 'group', '222'), '-1001234567890:u222');
+  assert.notEqual(
+    supportSessionKey('-1001234567890', 'supergroup', '111'),
+    supportSessionKey('-1001234567890', 'supergroup', '222'),
+  );
+  // Thiếu user ID (một số update đặc biệt) thì quay về khóa theo chat.
+  assert.equal(supportSessionKey('-1001234567890', 'supergroup', ''), '-1001234567890');
+});

@@ -1,0 +1,204 @@
+# AI giám sát sự cố qua Telegram
+
+Tính năng cho phép nhân viên báo lỗi trực tiếp cho bot Telegram (kèm ảnh chụp màn hình). Bot xác minh danh tính, dùng AI đọc ảnh + đối chiếu chẩn đoán hệ thống, tạo ticket rồi gửi Admin duyệt. Khi Admin duyệt, hệ thống tạo **nhánh + Pull Request GitHub** chứa báo cáo và hướng sửa. Admin review/bổ sung code rồi merge vào nhánh `vps` để autodeploy.
+
+> AI **không tự sửa code production** và **không tự deploy**. Quyền quyết định cuối cùng luôn ở Admin.
+
+## 1. Luồng hoạt động
+
+```
+Người dùng Telegram
+   │  (text + ảnh chụp lỗi)
+   ▼
+Bot Telegram  ──►  Xác minh danh tính
+   │                 • Nhân viên: Mã NV + SĐT
+   │                 • Admin/HR/Kế toán/Giám đốc: chọn chức vụ (+ mã truy cập)
+   ▼
+Hội thoại AI (GPT-4o, đọc ảnh)
+   │  + chẩn đoán hệ thống (health, cảnh báo, lỗi 5xx gần đây)
+   ▼
+Ticket  ──►  Admin nhận thông báo Telegram
+   │            [✅ Duyệt tạo PR] [❌ Từ chối] [👁 Xem chi tiết]
+   ▼
+Duyệt  ──►  Tạo nhánh incident/<ticket> + PR (draft) trên GitHub
+   ▼
+Admin review PR, bổ sung code nếu cần, merge vào nhánh `vps`
+   ▼
+Autodeploy VPS (deploy/autodeploy) triển khai bản sửa
+```
+
+## 2. Cấu hình
+
+Thêm vào `apps/backend/.env` (VPS: sửa file này rồi `docker compose up -d`):
+
+```env
+# --- Telegram bot ---
+SUPPORT_TELEGRAM_BOT_TOKEN=123456789:AA...
+TELEGRAM_WEBHOOK_SECRET=chuoi-bi-mat-ngau-nhien
+SUPPORT_PUBLIC_WEBHOOK_URL=https://umbomilk-nhansu-diemdanh.duckdns.org/api/telegram/webhook
+SUPPORT_ADMIN_CHAT_IDS=123456789,987654321
+
+# --- Chạy bot trong nhóm Telegram (chat ID nhóm, cách nhau dấu phẩy) ---
+# SUPPORT_SUPPORT_GROUP_IDS=-1001234567890
+# User ID Telegram của Admin được bấm Duyệt/Từ chối khi dùng trong nhóm:
+# SUPPORT_ADMIN_USER_IDS=123456789,987654321
+
+# --- AI (OpenAI-compatible, cần model đọc ảnh) ---
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-4o
+# OPENAI_BASE_URL=https://api.openai.com/v1
+
+# --- Chức vụ nội bộ (khuyến nghị đặt mã) ---
+SUPPORT_PRIVILEGED_ACCESS_CODE=123456
+# SUPPORT_ACCESS_CODE_ADMIN=
+# SUPPORT_ACCESS_CODE_HR=
+# SUPPORT_ACCESS_CODE_FINANCE=
+# SUPPORT_ACCESS_CODE_DIRECTOR=
+
+# --- GitHub tạo PR sau khi Admin duyệt ---
+GITHUB_TOKEN=ghp_...
+GITHUB_REPO=owner/repo
+GITHUB_BASE_BRANCH=vps
+SUPPORT_GITHUB_AUTO_PR=1
+
+# --- Nơi lưu ảnh (Docker đã mount ./data -> /app/data) ---
+SUPPORT_ATTACHMENT_DIR=/app/data/support-attachments
+```
+
+### Lấy `SUPPORT_ADMIN_CHAT_IDS`
+
+1. Mở Telegram, chat với bot (do Admin tạo qua `@BotFather`).
+2. Gửi `/start`, sau đó mở:
+   `https://api.telegram.org/bot<TOKEN>/getUpdates`
+3. Tìm `message.chat.id` của Admin và điền vào `SUPPORT_ADMIN_CHAT_IDS`.
+
+### Dùng bot trong nhóm Telegram
+
+Bot có thể nhận yêu cầu trực tiếp trong một nhóm/siêu nhóm thay vì chat riêng:
+
+1. **Tắt privacy mode** (bắt buộc): mở `@BotFather` → `/setprivacy` → chọn bot → **Disable**.
+   Nếu để `Enable`, bot trong nhóm chỉ thấy lệnh `/...`, không thấy mô tả lỗi hay ảnh chụp.
+2. Thêm bot vào nhóm, rồi gõ `/id` trong nhóm. Bot trả về **Chat ID** (dạng `-100...`) và **User ID** của bạn.
+3. Điền vào `.env`:
+   ```env
+   SUPPORT_SUPPORT_GROUP_IDS=-1001234567890
+   SUPPORT_ADMIN_USER_IDS=111111111,222222222
+   ```
+   - `SUPPORT_SUPPORT_GROUP_IDS`: các nhóm được phép nhận yêu cầu hỗ trợ (bot trả lời mọi tin nhắn trong các nhóm này).
+   - `SUPPORT_ADMIN_USER_IDS`: User ID Telegram của người được bấm **Duyệt/Từ chối** trong nhóm.
+   - Nhóm chỉ nằm trong `SUPPORT_ADMIN_CHAT_IDS` (không nằm trong `SUPPORT_SUPPORT_GROUP_IDS`) được coi là nhóm điều hành: bot chỉ trả lời khi có lệnh `/...`, khi được `@mention` hoặc reply vào tin của bot.
+4. Nếu vừa tắt privacy mode sau khi bot đã ở trong nhóm, hãy **xóa bot khỏi nhóm rồi thêm lại** để Telegram áp dụng.
+5. Khởi động lại backend.
+
+Lưu ý khi chạy trong nhóm:
+- Mỗi thành viên có phiên hội thoại riêng (khóa theo `chat ID + user ID`), không ghi đè nhau.
+- Nội dung, ảnh và SĐT có thể hiện trước thành viên khác. Bot sẽ cảnh báo và khuyến nghị nhắn riêng nếu cần bảo mật.
+- Chỉ Chat ID nhóm nằm trong danh sách mới được bot phản hồi; nhóm lạ bot im lặng.
+- Nếu muốn tách nhóm Admin duyệt riêng: đặt Chat ID nhóm đó vào `SUPPORT_ADMIN_CHAT_IDS` và User ID Admin vào `SUPPORT_ADMIN_USER_IDS`.
+
+### Đăng ký webhook
+
+Sau khi deploy backend:
+
+```bash
+curl -X POST https://umbomilk-nhansu-diemdanh.duckdns.org/api/support/telegram/set-webhook \
+  -H "Authorization: Bearer <ADMIN_TOKEN>"
+```
+
+Hoặc đăng nhập web Admin → tab **Sự cố & AI** → **Set webhook**.
+
+Kiểm tra:
+
+```bash
+curl "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"
+```
+
+### Phân quyền GitHub
+
+Token cần quyền `repo` (fine-grained: `Contents: read/write`, `Pull requests: read/write`) trên repository đích. Bot chỉ:
+- đọc SHA nhánh `vps`;
+- tạo nhánh `incident/<ticket>`;
+- ghi 1 file `docs/incidents/<ticket>.md`;
+- mở PR draft vào `vps`.
+
+Không push trực tiếp vào `vps`, không merge, không deploy.
+
+## 3. Xác minh danh tính
+
+| Đối tượng | Yêu cầu | Ghi chú |
+|---|---|---|
+| Nhân viên | Mã NV + SĐT đã đăng ký | Khớp 9 số cuối; chỉ gắn ticket với đúng nhân viên đó |
+| Admin / HR / Kế toán / Giám đốc | Chọn chức vụ | Nếu đặt `SUPPORT_PRIVILEGED_ACCESS_CODE` thì phải nhập mã |
+| Admin duyệt | User ID trong `SUPPORT_ADMIN_USER_IDS` hoặc đã xác minh chức vụ Admin/Director | Trong nhóm bắt buộc đặt `SUPPORT_ADMIN_USER_IDS` |
+
+Bot từ chối:
+- nhân viên đã nghỉ việc (`TERMINATED`);
+- SĐT không khớp Mã NV;
+- quá 3 lần xác minh sai.
+
+## 4. Dữ liệu lưu
+
+Hai bảng PostgreSQL riêng (tự tạo khi khởi động), không ảnh hưởng PostgresStore/đồng bộ Sheet:
+
+- `support_tickets` — ticket + hội thoại + chẩn đoán AI + trạng thái + link PR.
+- `support_sessions` — trạng thái hội thoại Telegram theo chat.
+
+Ảnh lưu tại `SUPPORT_ATTACHMENT_DIR/<ticket>/`. Không lưu base64 trong DB.
+
+Nếu chưa cấu hình PostgreSQL, ticket lưu tạm trong RAM (mất khi restart) — chỉ dùng dev.
+
+## 5. API quản trị
+
+Tất cả yêu cầu Bearer token Admin/Director/IT (trừ webhook):
+
+| Method | Đường dẫn | Mô tả |
+|---|---|---|
+| POST | `/telegram/webhook` | Telegram gọi vào (Nginx: `/api/telegram/webhook`) |
+| GET | `/support/status` | Trạng thái cấu hình + số lượng ticket |
+| GET | `/support/tickets?status=&limit=` | Danh sách ticket |
+| GET | `/support/tickets/:id` | Chi tiết ticket |
+| POST | `/support/tickets/:id/approve` | Duyệt + tạo PR (`{ note }`) |
+| POST | `/support/tickets/:id/reject` | Từ chối (`{ reason }`) |
+| GET | `/support/attachments/:ticketId/:fileName` | Tải ảnh (có kiểm tra quyền) |
+| POST | `/support/telegram/set-webhook` | Đăng ký webhook |
+| POST | `/support/telegram/test` | Gửi tin test tới Admin |
+
+## 6. Lệnh bot
+
+| Lệnh | Tác dụng |
+|---|---|
+| `/start` | Bắt đầu / chọn vai trò |
+| `/gui` | Gửi ngay Admin khi đã mô tả đủ |
+| `/trangthai` | Xem trạng thái ticket gần nhất |
+| `/huy` | Hủy phiên hiện tại |
+| `/help` | Hướng dẫn |
+| `/id` | Lấy Chat ID nhóm + User ID Telegram (dùng để cấu hình) |
+
+## 7. Bảo mật & giới hạn
+
+- Không gửi mật khẩu/PIN/token/CCCD qua chat; bot nhắc người dùng không gửi.
+- System prompt cấm AI tiết lộ khóa, dữ liệu nhân viên khác, hoặc bịa số liệu.
+- Bộ đệm lỗi 5xx được lọc token/key trước khi đưa vào ngữ cảnh AI.
+- Webhook kiểm tra header `X-Telegram-Bot-Api-Secret-Token` nếu đặt `TELEGRAM_WEBHOOK_SECRET`.
+- Ảnh tối đa 6 ảnh/ticket, mỗi ảnh ≤ 10MB.
+- AI có thể sai. Vì vậy mọi thay đổi vẫn phải qua PR + Admin review + merge.
+
+## 8. Kiểm thử nhanh
+
+1. Đặt cấu hình Telegram + OpenAI, deploy.
+2. Admin bấm **Gửi test Admin** trong tab Sự cố & AI.
+3. Dùng một tài khoản nhân viên thật nhắn bot: chọn “Tôi là nhân viên”, nhập Mã NV + SĐT, gửi ảnh lỗi.
+4. Kiểm tra Admin nhận thông báo, bấm **Duyệt tạo PR**.
+5. Mở GitHub xem PR draft; merge vào `vps` để autodeploy.
+
+## 9. Gỡ lỗi
+
+| Hiện tượng | Kiểm tra |
+|---|---|
+| Bot không trả lời | `getWebhookInfo`, `SUPPORT_TELEGRAM_BOT_TOKEN`, Nginx `/api/` → backend |
+| Webhook 401 | `TELEGRAM_WEBHOOK_SECRET` phải khớp header Telegram gửi |
+| AI không chẩn đoán | `OPENAI_API_KEY`, `OPENAI_MODEL` hỗ trợ ảnh, log `[support-bot] AI error` |
+| Không tạo PR | `GITHUB_TOKEN`, `GITHUB_REPO`, quyền token, nhánh `GITHUB_BASE_BRANCH` tồn tại |
+| Không thấy tab | Tài khoản phải là ADMIN/DIRECTOR/IT; rebuild admin-web |
+
+Log backend: `docker compose logs -f backend | grep support`.

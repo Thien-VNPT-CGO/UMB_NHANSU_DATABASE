@@ -62,6 +62,7 @@ import { SalaryConfigView } from './components/SalaryConfigView';
 import { FINANCE_BLOCK_OPTIONS, FINANCE_BLOCK_SHORT, FINANCE_BLOCK_STYLE, financeBlockOf } from './utils/financeBlocks';
 import { CompanyPolicyView } from './components/CompanyPolicyView';
 import { MilkRouteAdminView } from './components/MilkRouteAdmin';
+import { SupportIncidentsView } from './components/SupportIncidentsView';
 import { BetaChip, BetaBanner, isBetaFeature } from './betaFeatures';
 import {
   ADMIN_EVENT_THEMES,
@@ -139,11 +140,13 @@ export const ROLE_TABS: Record<string, Array<{ id: string; label: string; icon: 
     { id: 'internal-workflow', label: '8. Yêu cầu công việc nội bộ', icon: Send },
     { id: 'office-approvals', label: '9. Duyệt Văn Phòng', icon: FileText },
     { id: 'ev-transport', label: '10. Vận chuyển sữa (EV)', icon: Truck },
-    { id: 'change-password', label: '11. Đổi mật khẩu', icon: KeyRound },
+    { id: 'support-incidents', label: '11. Sự cố & AI', icon: Activity },
+    { id: 'change-password', label: '12. Đổi mật khẩu', icon: KeyRound },
   ],
   IT: [
     { id: 'internal-workflow', label: '1. Yêu cầu công việc nội bộ', icon: Send },
-    { id: 'change-password', label: '2. Đổi mật khẩu', icon: KeyRound },
+    { id: 'support-incidents', label: '2. Sự cố & AI', icon: Activity },
+    { id: 'change-password', label: '3. Đổi mật khẩu', icon: KeyRound },
   ],
   ADMIN: [
     { id: 'dashboard', label: '1. Dashboard', icon: Building2 },
@@ -162,7 +165,8 @@ export const ROLE_TABS: Record<string, Array<{ id: string; label: string; icon: 
     { id: 'backup', label: '14. Sao lưu & Phục hồi', icon: HardDrive },
     { id: 'office-approvals', label: '15. Duyệt Văn Phòng', icon: FileText },
     { id: 'ev-transport', label: '16. Vận chuyển sữa (EV)', icon: Truck },
-    { id: 'change-password', label: '17. Đổi mật khẩu', icon: KeyRound },
+    { id: 'support-incidents', label: '17. Sự cố & AI', icon: Activity },
+    { id: 'change-password', label: '18. Đổi mật khẩu', icon: KeyRound },
     // GỠ khỏi cổng ADMIN (chỉ HR/Kế toán nghiệp vụ): "Chuyển ca hỗ trợ" (hr-support)
     // và "Duyệt đổi STK" (bank-changes). Toàn bộ chức năng KẾ TOÁN (kể cả
     // "Cấu hình Lương CB & Phụ cấp — theo Khối") chỉ hiển thị trên tài khoản FINANCE.
@@ -6247,6 +6251,9 @@ export function App() {
               showToast={stableShowToast}
             />
           )}
+
+          {/* AI GIÁM SÁT SỰ CỐ QUA TELEGRAM + DUYỆT TẠO PR (ADMIN/DIRECTOR/IT) */}
+          {activeTab === 'support-incidents' && <SupportIncidentsView currentUser={currentUser} />}
 
           {/* DEDICATED VIEWS FOR HR (15 TABS), STORE (10 TABS), FINANCE (12 TABS), MARKETING (9 TABS) */}
           <RoleViewsErrorBoundary tab={activeTab} key={activeTab}>

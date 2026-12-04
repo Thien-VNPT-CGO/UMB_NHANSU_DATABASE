@@ -101,6 +101,7 @@ import { getRedisStatus } from './config/redis.js';
 import { contractKeyOf } from './utils/contracts.js';
 import { PayrollService, financeSheetsSyncState } from './services/payroll.service.js';
 import { NotificationsService } from './services/notifications.service.js';
+import { createSupportBotService, recordSupportError } from './services/support/index.js';
 import { autoRemindersTick, sendCheckinReminderForShift } from './services/auto-reminders.service.js';
 import {
   adminPasswordStatusById,
@@ -504,6 +505,15 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
   const payrollService = new PayrollService(adapter, undefined, salaryConfigService);
   const notificationsService = new NotificationsService(adapter);
   payrollService.setNotificationsService(notificationsService);
+  // AI giám sát sự cố qua Telegram: nhận lỗi + ảnh, xác minh nhân viên, chẩn đoán,
+  // tạo ticket và chuyển Admin duyệt tạo PR (xem services/support/*).
+  const supportBotService = createSupportBotService({
+    adapter,
+    employeesService,
+    // io được set sau khi createApp trả về (server.ts) -> lấy lazy.
+    getIo: () => app.get('io'),
+  });
+  supportBotService.init().catch(err => console.warn('[support-bot] init failed:', err?.message || err));
   const payslipDriveService = new PayslipDriveService(adapter);
   payrollService.setPayslipDriveService(payslipDriveService);
   // Drive sync cần Bảng chấm công TƯƠI — invalidate cache 45s của PayrollService
@@ -10479,6 +10489,133 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
   });
 
 
+  // =====================================================================
+  // AI GIÁM SÁT SỰ CỐ QUA TELEGRAM + DUYỆT TẠO PR
+  //   - /telegram/webhook : Telegram gọi vào (Nginx: /api/telegram/webhook)
+  //   - /support/*        : tab quản trị trên web (Admin/Director/IT)
+  // Không dùng chung collection nghiệp vụ; xem services/support/support.store.ts.
+  // =====================================================================
+  const telegramWebhookHandler = async (req: express.Request, res: express.Response) => {
+    if (!supportBotService.isEnabled()) {
+      return res.status(503).json({ ok: false, error: 'TELEGRAM_BOT_NOT_CONFIGURED' });
+    }
+    const expectedSecret = supportBotService.getWebhookSecret();
+    if (expectedSecret) {
+      const provided = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+      if (provided !== expectedSecret) {
+        recordSupportError({ source: 'telegram-webhook', message: 'Sai secret token', status: 401 });
+        return res.status(401).json({ ok: false, error: 'INVALID_TELEGRAM_SECRET' });
+      }
+    }
+    // Trả 200 ngay để Telegram không retry; xử lý nền.
+    res.json({ ok: true });
+    void supportBotService.handleUpdate(req.body).catch(err => {
+      recordSupportError({ source: 'telegram-webhook', message: err?.message || err });
+    });
+  };
+  app.post('/telegram/webhook', telegramWebhookHandler);
+  // Cho phép gọi trực tiếp không qua Nginx strip /api.
+  app.post('/api/telegram/webhook', telegramWebhookHandler);
+
+  const SUPPORT_VIEW_ROLES: any[] = ['ADMIN', 'DIRECTOR', 'IT'];
+  app.get('/support/status', authMiddleware, requireRole(SUPPORT_VIEW_ROLES), async (_req, res) => {
+    try {
+      const me = await supportBotService.getTelegramMe().catch(() => ({ ok: false }));
+      const counts: Record<string, number> = {};
+      const tickets = await supportBotService.listTickets({ limit: 300 });
+      for (const ticket of tickets) counts[ticket.status] = (counts[ticket.status] || 0) + 1;
+      res.json({
+        ...supportBotService.getConfigStatus(),
+        telegramBot: { ok: me.ok, username: (me as any)?.result?.username || '' },
+        counts,
+        total: tickets.length,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: 'SUPPORT_STATUS_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/support/tickets', authMiddleware, requireRole(SUPPORT_VIEW_ROLES), async (req, res) => {
+    try {
+      const status = String((req.query as any)?.status || '').trim();
+      const limit = Math.max(1, Math.min(300, Number((req.query as any)?.limit) || 100));
+      const tickets = await supportBotService.listTickets({ status, limit });
+      res.json(tickets);
+    } catch (err: any) {
+      res.status(500).json({ error: 'SUPPORT_TICKETS_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/support/tickets/:id', authMiddleware, requireRole(SUPPORT_VIEW_ROLES), async (req, res) => {
+    try {
+      const ticket = await supportBotService.getTicket(String(req.params.id || ''));
+      if (!ticket) return res.status(404).json({ error: 'SUPPORT_TICKET_NOT_FOUND', message: 'Không tìm thấy yêu cầu.' });
+      res.json(ticket);
+    } catch (err: any) {
+      res.status(500).json({ error: 'SUPPORT_TICKET_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.post('/support/tickets/:id/approve', authMiddleware, requireRole(['ADMIN', 'DIRECTOR']), async (req: AuthenticatedRequest, res) => {
+    try {
+      const ticket = await supportBotService.approveTicket(
+        String(req.params.id || ''),
+        `web:${req.user?.id || req.user?.fullName || 'admin'}`,
+        String((req.body as any)?.note || ''),
+        'web',
+      );
+      res.json(ticket);
+    } catch (err: any) {
+      res.status(400).json({ error: 'SUPPORT_APPROVE_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.post('/support/tickets/:id/reject', authMiddleware, requireRole(['ADMIN', 'DIRECTOR']), async (req: AuthenticatedRequest, res) => {
+    try {
+      const reason = String((req.body as any)?.reason || '').trim();
+      if (reason.length < 3) {
+        return res.status(400).json({ error: 'SUPPORT_REJECT_REASON_REQUIRED', message: 'Vui lòng nhập lý do từ chối (ít nhất 3 ký tự).' });
+      }
+      const ticket = await supportBotService.rejectTicket(
+        String(req.params.id || ''),
+        `web:${req.user?.id || req.user?.fullName || 'admin'}`,
+        reason,
+        'web',
+      );
+      res.json(ticket);
+    } catch (err: any) {
+      res.status(400).json({ error: 'SUPPORT_REJECT_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/support/attachments/:ticketId/:fileName', authMiddleware, requireRole(SUPPORT_VIEW_ROLES), async (req, res) => {
+    try {
+      const filePath = await supportBotService.resolveAttachmentPath(
+        String(req.params.ticketId || ''),
+        String(req.params.fileName || ''),
+      );
+      if (!filePath) return res.status(404).json({ error: 'SUPPORT_ATTACHMENT_NOT_FOUND', message: 'Không tìm thấy ảnh.' });
+      res.sendFile(filePath);
+    } catch (err: any) {
+      res.status(500).json({ error: 'SUPPORT_ATTACHMENT_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.post('/support/telegram/set-webhook', authMiddleware, requireRole(['ADMIN', 'DIRECTOR']), async (_req, res) => {
+    const result = await supportBotService.setWebhook();
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/support/telegram/delete-webhook', authMiddleware, requireRole(['ADMIN', 'DIRECTOR']), async (_req, res) => {
+    const result = await supportBotService.deleteWebhook();
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/support/telegram/test', authMiddleware, requireRole(['ADMIN', 'DIRECTOR']), async (_req, res) => {
+    const result = await supportBotService.sendTestToAdmins();
+    res.json(result);
+  });
+
   // --- 404 cho API: luôn trả JSON tiếng Việt thay vì trang HTML mặc định của Express ---
   // Người dùng có thể gặp khi gõ sai đường dẫn hoặc client gọi route không tồn tại;
   // trả JSON để frontend hiển thị thông báo tiếng Việt thay vì "Cannot GET ...".
@@ -10574,6 +10711,15 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     const rawStatus = Number(err?.status || err?.statusCode);
     const status = Number.isFinite(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
     console.error('[unhandled-error]', String(req.method || ''), String(req.originalUrl || '').split('?')[0], err?.message || err);
+    if (status >= 500) {
+      recordSupportError({
+        source: 'api',
+        message: err?.message || err,
+        method: req.method,
+        path: req.originalUrl,
+        status,
+      });
+    }
     return res.status(status).json({
       error: 'INTERNAL_ERROR',
       message: toVietnameseErrorMessage(err?.message),
@@ -10596,6 +10742,7 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       notificationsService,
       zaloService,
       milkRoute: milkRouteModule,
+      supportBotService,
     },
   };
 }
