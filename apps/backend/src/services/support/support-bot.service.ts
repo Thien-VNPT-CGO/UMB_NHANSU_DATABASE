@@ -33,6 +33,7 @@ import {
 } from './identity.service.js';
 import {
   answerCallbackQuery,
+  deleteMessage,
   deleteWebhook,
   downloadTelegramFile,
   editMessageReplyMarkup,
@@ -616,6 +617,7 @@ export class SupportBotService {
     const userId = String(message?.from?.id || '');
     const username = String(message?.from?.username || '');
     const senderName = String(message?.from?.first_name || message?.from?.last_name || '').trim();
+    const messageId = Number(message?.message_id || 0);
     if (!chatId) return;
     if (message?.from?.is_bot) return;
 
@@ -798,7 +800,7 @@ export class SupportBotService {
     }
 
     if (session.state === 'AWAIT_PRIVILEGED_CODE') {
-      await this.handlePrivilegedCode(session, chatId, text);
+      await this.handlePrivilegedCode(session, chatId, text, messageId);
       return;
     }
 
@@ -1159,9 +1161,10 @@ export class SupportBotService {
     const accessCode = getPrivilegedAccessCode(role);
     if (accessCode) {
       session.data.pending_role = role;
+      session.data.pin_prompt_message_id = 0;
+      session.data.pin_attempt_message_ids = [];
       session.state = 'AWAIT_PRIVILEGED_CODE';
-      await this.save(session);
-      await sendMessage(chatId, [
+      const prompt = await sendMessage(chatId, [
         uiHeader('🔑 <b>Nhập mã PIN nội bộ</b>', 'Bước 2/3 · Xác minh chức vụ'),
         '',
         `Chức vụ: <b>${escapeHtml(roleLabel(role))}</b>`,
@@ -1171,18 +1174,25 @@ export class SupportBotService {
       ].join('\n'), {
         replyMarkup: { inline_keyboard: [[uiButton('✖️ Hủy', 'flow:cancel')]] },
       });
+      const promptId = Number(prompt?.result?.message_id || 0);
+      if (promptId) session.data.pin_prompt_message_id = promptId;
+      await this.save(session);
       return;
     }
     await this.completePrivilegedIdentity(session, chatId, role);
   }
 
-  private async handlePrivilegedCode(session: SupportSession, chatId: string, text: string): Promise<void> {
+  private async handlePrivilegedCode(session: SupportSession, chatId: string, text: string, messageId = 0): Promise<void> {
     const role = String(session.data.pending_role || '');
     const result = verifyPrivilegedRole(role, text);
     if (!result.ok || !result.role) {
+      // Xóa ngay tin nhắn chứa PIN sai để không lưu lại trong khung chat.
+      if (messageId) await this.deleteMessages(chatId, [messageId]);
       const attempts = Number(session.data.identity_attempts || 0) + 1;
       session.data.identity_attempts = attempts;
       if (attempts >= 3) {
+        const pinIds = this.collectPinMessageIds(session);
+        await this.deleteMessages(chatId, pinIds);
         await deleteSession(session.chat_id);
         await sendMessage(chatId, [
           uiHeader('🔒 <b>Tạm khóa xác minh</b>'),
@@ -1195,16 +1205,55 @@ export class SupportBotService {
         });
         return;
       }
-      await this.save(session);
-      await sendMessage(chatId, [
+      const warning = await sendMessage(chatId, [
         uiHeader('⚠️ <b>Mã PIN chưa đúng</b>'),
         '',
         'Bạn nhập lại giúp mình.',
         uiTip(`Còn ${3 - attempts} lần thử.`),
       ].join('\n'));
+      const warningId = Number(warning?.result?.message_id || 0);
+      const warningIds = Array.isArray(session.data.pin_attempt_message_ids)
+        ? session.data.pin_attempt_message_ids
+        : [];
+      if (warningId) warningIds.push(warningId);
+      session.data.pin_attempt_message_ids = warningIds;
+      await this.save(session);
       return;
     }
+    // Xác minh đúng: xóa PIN vừa nhập, tin nhắn hướng dẫn và các cảnh báo sai
+    // ngay lập tức trước khi gửi xác nhận thành công.
+    const pinIds = this.collectPinMessageIds(session);
+    if (messageId) pinIds.push(messageId);
+    await this.deleteMessages(chatId, pinIds);
+    session.data.pin_prompt_message_id = 0;
+    session.data.pin_attempt_message_ids = [];
     await this.completePrivilegedIdentity(session, chatId, result.role);
+  }
+
+  /** Gom các message ID liên quan đến PIN để xóa khỏi khung chat. */
+  private collectPinMessageIds(session: SupportSession): number[] {
+    const ids: number[] = [];
+    const promptId = Number(session.data.pin_prompt_message_id || 0);
+    if (promptId > 0) ids.push(promptId);
+    const attempts = Array.isArray(session.data.pin_attempt_message_ids)
+      ? session.data.pin_attempt_message_ids
+      : [];
+    for (const id of attempts) {
+      const numeric = Number(id);
+      if (numeric > 0) ids.push(numeric);
+    }
+    return ids;
+  }
+
+  /** Xóa tin nhắn theo lô, bỏ qua lỗi (tin đã xóa, thiếu quyền...). */
+  private async deleteMessages(chatId: string, messageIds: Array<number | string>): Promise<void> {
+    const unique = Array.from(new Set(
+      messageIds
+        .map(id => Number(id))
+        .filter(id => Number.isFinite(id) && id > 0),
+    ));
+    if (!unique.length) return;
+    await Promise.allSettled(unique.map(id => deleteMessage(chatId, id)));
   }
 
   private async completePrivilegedIdentity(session: SupportSession, chatId: string, role: string): Promise<void> {
@@ -1224,6 +1273,7 @@ export class SupportBotService {
       uiHeader('✅ <b>Xác minh thành công</b>', 'Bước 3/3 · Mô tả sự cố'),
       '',
       `🛡 Chức vụ: <b>${escapeHtml(roleLabel(role))}</b>`,
+      '🔒 Mã PIN đã được xóa khỏi cuộc trò chuyện.',
       '',
       uiSteps(3, 3, 'Mô tả sự cố'),
       '',

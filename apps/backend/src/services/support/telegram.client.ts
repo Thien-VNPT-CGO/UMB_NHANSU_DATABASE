@@ -206,6 +206,21 @@ export async function setMyShortDescription(description: string): Promise<Telegr
   return callTelegram('setMyShortDescription', { short_description: String(description || '').slice(0, 120) });
 }
 
+/**
+ * Xóa tin nhắn khỏi khung chat (dùng để xóa mã PIN sau khi xác minh).
+ * Bot xóa được tin nhắn của người dùng trong chat riêng; trong nhóm cần
+ * quyền can_delete_messages. Lỗi được nuốt để không chặn luồng chính.
+ */
+export async function deleteMessage(
+  chatId: string | number,
+  messageId: number,
+): Promise<TelegramSendResult> {
+  return callTelegram('deleteMessage', {
+    chat_id: chatId,
+    message_id: messageId,
+  });
+}
+
 /** Bỏ inline keyboard sau khi Admin đã bấm (tránh bấm lặp). */
 export async function editMessageReplyMarkup(
   chatId: string | number,

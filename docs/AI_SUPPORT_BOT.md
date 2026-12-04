@@ -113,6 +113,7 @@ Trong nhóm này bot hoạt động khác nhóm hỗ trợ thường:
 - Màn hình chào chỉ có nút **Bắt đầu xác minh nội bộ**, không có lựa chọn nhân viên.
 - Người dùng chọn chức vụ rồi nhập **mã PIN** tương ứng.
 - PIN mặc định: **Admin `999999`**, **HR `393939`**, **Kế toán `686868`**, **Giám đốc `898989`**.
+- Sau khi nhập đúng PIN, bot **xóa ngay tin nhắn chứa PIN** (và tin hướng dẫn/cảnh báo sai) khỏi khung chat. Trong nhóm, bot cần quyền **Delete messages**; trong chat riêng bot luôn xóa được tin nhắn người dùng gửi tới.
 - Có thể đổi PIN bằng `SUPPORT_ACCESS_CODE_ADMIN`, `SUPPORT_ACCESS_CODE_HR`, `SUPPORT_ACCESS_CODE_FINANCE`, `SUPPORT_ACCESS_CODE_DIRECTOR`.
 - Nhân viên thường bấm "nhân viên" hoặc gửi nội dung khi chưa xác minh sẽ bị từ chối và được hướng dẫn sang nhóm hỗ trợ chung.
 
