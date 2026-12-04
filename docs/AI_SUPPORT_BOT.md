@@ -87,6 +87,8 @@ Bot có thể nhận yêu cầu trực tiếp trong một nhóm/siêu nhóm thay
    ```env
    SUPPORT_SUPPORT_GROUP_IDS=-1001234567890
    SUPPORT_ADMIN_USER_IDS=111111111,222222222
+   # Nhóm chỉ dành cho nhân viên cửa hàng (không có Admin/HR/Kế toán/Giám đốc):
+   SUPPORT_EMPLOYEE_GROUP_IDS=-1001234567890
    ```
    - `SUPPORT_SUPPORT_GROUP_IDS`: các nhóm được phép nhận yêu cầu hỗ trợ (bot trả lời mọi tin nhắn trong các nhóm này).
    - `SUPPORT_ADMIN_USER_IDS`: User ID Telegram của người được bấm **Duyệt/Từ chối** trong nhóm.
@@ -99,6 +101,20 @@ Lưu ý khi chạy trong nhóm:
 - Nội dung, ảnh và SĐT có thể hiện trước thành viên khác. Bot sẽ cảnh báo và khuyến nghị nhắn riêng nếu cần bảo mật.
 - Chỉ Chat ID nhóm nằm trong danh sách mới được bot phản hồi; nhóm lạ bot im lặng.
 - Nếu muốn tách nhóm Admin duyệt riêng: đặt Chat ID nhóm đó vào `SUPPORT_ADMIN_CHAT_IDS` và User ID Admin vào `SUPPORT_ADMIN_USER_IDS`.
+
+### Nhóm nhân viên cửa hàng (chỉ vai trò nhân viên)
+
+Các nhóm dành cho nhân viên tại cửa hàng chỉ hiển thị **một vai trò nhân viên**, không có Admin/HR/Kế toán/Giám đốc:
+
+```env
+SUPPORT_EMPLOYEE_GROUP_IDS=-1005791154979,-1005776072232,-1005764828983
+```
+
+- Bỏ trống biến này thì mặc định dùng toàn bộ `SUPPORT_SUPPORT_GROUP_IDS`.
+- Nút bắt đầu hiển thị theo tên nhóm, ví dụ nhóm `Ủm Bò Milk AI - 130` sẽ có nút **👤 Nhân viên - 130**.
+- Nhân viên xác minh bằng **Mã NV + SĐT** như bình thường.
+- Nếu ai đó bấm nút chức vụ cũ hoặc đang có phiên xác minh chức vụ dở dang, bot sẽ chặn và đưa về luồng nhân viên.
+- Nhóm Nội bộ (`SUPPORT_INTERNAL_GROUP_IDS`) vẫn giữ nguyên luồng chức vụ + PIN.
 
 ### Nhóm Nội bộ (chỉ Admin/HR/Kế toán/Giám đốc)
 

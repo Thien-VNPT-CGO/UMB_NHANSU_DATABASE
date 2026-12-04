@@ -264,6 +264,9 @@ export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUs
           {(config.telegram?.supportGroupIds || []).length > 0 && (
             <ConfigPill ok label={`${config.telegram.supportGroupIds.length} nhóm hỗ trợ`} />
           )}
+          {(config.telegram?.employeeGroupIds || []).length > 0 && (
+            <ConfigPill ok label={`${config.telegram.employeeGroupIds.length} nhóm nhân viên`} />
+          )}
           {(config.telegram?.internalGroupIds || []).length > 0 && (
             <ConfigPill ok label={`${config.telegram.internalGroupIds.length} nhóm nội bộ`} />
           )}

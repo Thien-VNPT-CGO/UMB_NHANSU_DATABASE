@@ -167,6 +167,27 @@ function isInternalGroup(chatId: string): boolean {
   return getInternalGroupIds().includes(String(chatId || ''));
 }
 
+/**
+ * Nhóm dành cho nhân viên cửa hàng: chỉ hiển thị vai trò nhân viên.
+ * Mặc định lấy theo SUPPORT_SUPPORT_GROUP_IDS để không phải cấu hình thêm.
+ */
+export function getEmployeeGroupIds(): string[] {
+  const explicit = splitIds(process.env.SUPPORT_EMPLOYEE_GROUP_IDS);
+  return explicit.length ? explicit : getSupportGroupIds();
+}
+
+function isEmployeeOnlyGroup(chatId: string): boolean {
+  return getEmployeeGroupIds().includes(String(chatId || ''));
+}
+
+/** Lấy số chi nhánh từ tiêu đề nhóm, ví dụ "Ủm Bò Milk AI - 130" => "130". */
+export function branchFromGroupTitle(title: string): string {
+  const clean = String(title || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const match = clean.match(/(?:^|[-–—·:])\s*([0-9]{2,4})\s*$/);
+  return match ? match[1] : '';
+}
+
 function isGroupChat(chatType: string): boolean {
   const type = String(chatType || '').toLowerCase();
   return type === 'group' || type === 'supergroup';
@@ -279,6 +300,38 @@ function getPublicWebhookUrl(): string {
   return base.endsWith('/api') ? `${base}/telegram/webhook` : `${base}/api/telegram/webhook`;
 }
 
+/** Bàn phím chào theo loại nhóm: nội bộ / nhân viên cửa hàng / đầy đủ. */
+export function buildWelcomeKeyboard(options: {
+  internal?: boolean;
+  employeeOnly?: boolean;
+  branch?: string;
+} = {}) {
+  const { internal = false, employeeOnly = false, branch = '' } = options;
+  if (internal) {
+    return {
+      inline_keyboard: [
+        [uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')],
+        [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
+      ],
+    };
+  }
+  if (employeeOnly) {
+    return {
+      inline_keyboard: [
+        [uiButton(branch ? `👤 Nhân viên - ${branch}` : '👤 Tôi là nhân viên', 'id:employee')],
+        [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
+      ],
+    };
+  }
+  return {
+    inline_keyboard: [
+      [uiButton('👤 Tôi là nhân viên', 'id:employee')],
+      [uiButton('🛡 Admin / HR / Kế toán / Giám đốc', 'id:privileged')],
+      [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
+    ],
+  };
+}
+
 export class SupportBotService {
   private adapter: any;
   private employeesService: SupportBotDeps['employeesService'];
@@ -324,6 +377,9 @@ export class SupportBotService {
     }
     if (isTelegramConfigured() && getInternalGroupIds().length > 0) {
       console.log(`[support-bot] Nhóm Nội bộ (chỉ Admin/HR/Kế toán/Giám đốc): ${getInternalGroupIds().join(', ')}`);
+    }
+    if (isTelegramConfigured() && getEmployeeGroupIds().length > 0) {
+      console.log(`[support-bot] Nhóm nhân viên (chỉ vai trò nhân viên): ${getEmployeeGroupIds().join(', ')}`);
     }
     if (isTelegramConfigured() && getAdminChatIds().some(id => id.startsWith('-')) && getAdminUserIds().length === 0) {
       console.warn('[support-bot] SUPPORT_ADMIN_CHAT_IDS có nhóm nhưng chưa đặt SUPPORT_ADMIN_USER_IDS — chưa ai bấm Duyệt được trong nhóm.');
@@ -375,6 +431,7 @@ export class SupportBotService {
         adminChatIds: getAdminChatIds(),
         adminUserIds: getAdminUserIds(),
         supportGroupIds: getSupportGroupIds(),
+        employeeGroupIds: getEmployeeGroupIds(),
         internalGroupIds: getInternalGroupIds(),
         groupMode: getSupportGroupIds().length > 0 || getInternalGroupIds().length > 0 || getAdminChatIds().some(id => id.startsWith('-')),
       },
@@ -473,26 +530,14 @@ export class SupportBotService {
       : '';
   }
 
-  private welcomeKeyboard(internal = false) {
-    if (internal) {
-      return {
-        inline_keyboard: [
-          [uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')],
-          [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
-        ],
-      };
-    }
-    return {
-      inline_keyboard: [
-        [uiButton('👤 Tôi là nhân viên', 'id:employee')],
-        [uiButton('🛡 Admin / HR / Kế toán / Giám đốc', 'id:privileged')],
-        [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
-      ],
-    };
+  private welcomeKeyboard(internal = false, employeeOnly = false, branch = '') {
+    return buildWelcomeKeyboard({ internal, employeeOnly, branch });
   }
 
-  private async sendWelcome(chatId: string, text?: string, isGroup = false): Promise<void> {
+  private async sendWelcome(chatId: string, text?: string, isGroup = false, chatTitle = ''): Promise<void> {
     const internal = isInternalGroup(chatId);
+    const employeeOnly = !internal && isEmployeeOnlyGroup(chatId);
+    const branch = employeeOnly ? branchFromGroupTitle(chatTitle) : '';
     const base = text || (internal
       ? [
         uiHeader('🛡 <b>Nhóm Nội bộ</b>', 'Chỉ dành cho Admin · HR · Kế toán · Giám đốc'),
@@ -506,21 +551,36 @@ export class SupportBotService {
         '👇 <b>Bấm nút bên dưới để bắt đầu</b>',
         uiTip('Nhân viên thường vui lòng báo lỗi tại nhóm hỗ trợ chung.'),
       ].join('\n')
-      : [
-        uiHeader('👋 <b>Xin chào!</b>', 'Trợ lý sự cố hệ thống · Hoạt động 24/7'),
-        '',
-        '<b>Mình có thể giúp bạn</b>',
-        '📸 Đọc ảnh chụp màn hình lỗi',
-        '🧠 Chẩn đoán nguyên nhân',
-        '🛠 Đề xuất hướng sửa',
-        '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
-        '',
-        '👇 <b>Chọn vai trò để bắt đầu</b>',
-      ].join('\n'));
+      : employeeOnly
+        ? [
+          uiHeader(
+            '👋 <b>Xin chào!</b>',
+            branch ? `Hỗ trợ nhân viên · Chi nhánh ${branch}` : 'Hỗ trợ nhân viên · Hoạt động 24/7',
+          ),
+          '',
+          '<b>Mình có thể giúp bạn</b>',
+          '📸 Đọc ảnh chụp màn hình lỗi',
+          '🧠 Chẩn đoán nguyên nhân',
+          '🛠 Đề xuất hướng sửa',
+          '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
+          '',
+          '👇 <b>Bấm nút bên dưới để bắt đầu báo lỗi</b>',
+        ].join('\n')
+        : [
+          uiHeader('👋 <b>Xin chào!</b>', 'Trợ lý sự cố hệ thống · Hoạt động 24/7'),
+          '',
+          '<b>Mình có thể giúp bạn</b>',
+          '📸 Đọc ảnh chụp màn hình lỗi',
+          '🧠 Chẩn đoán nguyên nhân',
+          '🛠 Đề xuất hướng sửa',
+          '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
+          '',
+          '👇 <b>Chọn vai trò để bắt đầu</b>',
+        ].join('\n'));
     const body = isGroup && !internal
       ? `${base}\n\n${uiTip('Bạn đang ở trong nhóm — nội dung và SĐT có thể hiện trước thành viên khác. Cần bảo mật thì nhắn riêng bot.')}`
       : base;
-    await sendMessage(chatId, body, { replyMarkup: this.welcomeKeyboard(internal) });
+    await sendMessage(chatId, body, { replyMarkup: this.welcomeKeyboard(internal, employeeOnly, branch) });
   }
 
   private async sendChatInfo(
@@ -543,7 +603,7 @@ export class SupportBotService {
     ].filter(Boolean).join('\n'));
   }
 
-  private async sendHelp(chatId: string, isGroup = false): Promise<void> {
+  private async sendHelp(chatId: string, isGroup = false, chatTitle = ''): Promise<void> {
     const internal = isInternalGroup(chatId);
     if (internal) {
       await sendMessage(chatId, [
@@ -568,6 +628,39 @@ export class SupportBotService {
         replyMarkup: {
           inline_keyboard: [
             [uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')],
+          ],
+        },
+      });
+      return;
+    }
+    if (isEmployeeOnlyGroup(chatId)) {
+      const branch = branchFromGroupTitle(chatTitle);
+      await sendMessage(chatId, [
+        uiHeader(
+          '❓ <b>Hướng dẫn báo lỗi</b>',
+          branch ? `Nhân viên · Chi nhánh ${branch}` : 'Dành cho nhân viên cửa hàng',
+        ),
+        '',
+        '<b>⚡ Quy trình</b>',
+        '1. Bấm <b>Tôi là nhân viên</b>',
+        '2. Nhập <b>Mã NV</b>',
+        '3. Nhập <b>SĐT</b> đã đăng ký',
+        '4. Mô tả sự cố, gửi ảnh nếu có',
+        '5. Gõ /gui hoặc bấm <b>Gửi Admin</b>',
+        '',
+        '<b>Lệnh chính</b>',
+        '/start — Bắt đầu lại',
+        '/gui — Gửi Admin khi đã mô tả xong',
+        '/trangthai — Xem ticket gần nhất',
+        '/huy — Hủy phiên hiện tại',
+        '/id — Lấy Chat ID nhóm &amp; User ID',
+        '',
+        uiTip('🔒 Không gửi mật khẩu, PIN, CCCD hay số tài khoản ngân hàng.'),
+        isGroup ? '⚠️ <i>Trong nhóm, nội dung và SĐT có thể bị thành viên khác nhìn thấy.</i>' : '',
+      ].filter(Boolean).join('\n'), {
+        replyMarkup: {
+          inline_keyboard: [
+            [uiButton(branch ? `👤 Nhân viên - ${branch}` : '🚀 Bắt đầu báo lỗi', 'id:employee')],
           ],
         },
       });
@@ -618,6 +711,7 @@ export class SupportBotService {
     const username = String(message?.from?.username || '');
     const senderName = String(message?.from?.first_name || message?.from?.last_name || '').trim();
     const messageId = Number(message?.message_id || 0);
+    const chatTitle = String(message?.chat?.title || '');
     if (!chatId) return;
     if (message?.from?.is_bot) return;
 
@@ -653,6 +747,13 @@ export class SupportBotService {
 
     const sessionKey = supportSessionKey(chatId, chatType, userId);
     const session = await this.loadSession(sessionKey);
+    // Nhóm nhân viên: chặn phiên xác minh chức vụ cũ (nếu có) tiếp tục chạy.
+    if (group && isEmployeeOnlyGroup(chatId)
+      && (session.state === 'AWAIT_PRIVILEGED_ROLE' || session.state === 'AWAIT_PRIVILEGED_CODE')) {
+      await deleteSession(sessionKey);
+      await this.sendWelcome(chatId, undefined, group, chatTitle);
+      return;
+    }
     // Nhóm chỉ nằm trong SUPPORT_ADMIN_CHAT_IDS (nhóm điều hành): chỉ trả lời
     // khi được gọi tên, reply bot hoặc đang có phiên dở dang — tránh bot
     // chen ngang mọi tin nhắn trao đổi của Admin.
@@ -662,6 +763,7 @@ export class SupportBotService {
     }
     session.data.target_chat_id = chatId;
     session.data.chat_type = chatType;
+    session.data.chat_title = chatTitle || session.data.chat_title || '';
     session.data.telegram_user_id = userId || session.data.telegram_user_id || '';
     session.data.telegram_username = username || session.data.telegram_username || '';
     session.data.sender_name = senderName || session.data.sender_name || '';
@@ -672,11 +774,12 @@ export class SupportBotService {
         const fresh = freshSession(sessionKey);
         fresh.data.target_chat_id = chatId;
         fresh.data.chat_type = chatType;
+        fresh.data.chat_title = chatTitle;
         fresh.data.telegram_user_id = userId;
         fresh.data.telegram_username = username;
         fresh.data.sender_name = senderName;
         await this.save(fresh);
-        await this.sendWelcome(chatId, undefined, group);
+        await this.sendWelcome(chatId, undefined, group, chatTitle);
         return;
       }
       if (command === '/huy' || command === '/cancel') {
@@ -685,7 +788,7 @@ export class SupportBotService {
         return;
       }
       if (command === '/help' || command === '/trogiup') {
-        await this.sendHelp(chatId, group);
+        await this.sendHelp(chatId, group, chatTitle);
         return;
       }
       if (command === '/gui' || command === '/send') {
@@ -746,8 +849,8 @@ export class SupportBotService {
         await this.handleIssueInput(session, chatId, text, photos);
         return;
       }
-      if (internalGroup) {
-        await this.sendWelcome(chatId, undefined, group);
+      if (internalGroup || isEmployeeOnlyGroup(chatId)) {
+        await this.sendWelcome(chatId, undefined, group, chatTitle);
         return;
       }
       await this.sendWelcome(chatId, [
@@ -814,7 +917,7 @@ export class SupportBotService {
       return;
     }
 
-    await this.sendWelcome(chatId, undefined, group);
+    await this.sendWelcome(chatId, undefined, group, chatTitle);
   }
 
   private async askPrivilegedRole(chatId: string, prefix: string): Promise<void> {
@@ -857,6 +960,7 @@ export class SupportBotService {
     const username = String(from.username || '');
     const fullName = String(from.first_name || from.last_name || '').trim();
     const group = isGroupChat(chatType);
+    const chatTitle = String(query?.message?.chat?.title || '');
     const sessionKey = this.callbackSessionKey(query);
 
     if (!chatId) return;
@@ -883,6 +987,7 @@ export class SupportBotService {
       session.state = 'AWAIT_EMPLOYEE_CODE';
       session.data.target_chat_id = chatId;
       session.data.chat_type = chatType;
+      session.data.chat_title = chatTitle;
       session.data.telegram_user_id = userId;
       session.data.telegram_username = username;
       session.data.sender_name = fullName;
@@ -903,11 +1008,24 @@ export class SupportBotService {
     }
 
     if (data === 'id:privileged') {
+      if (isEmployeeOnlyGroup(chatId)) {
+        await answerCallbackQuery(callbackId, 'Nhóm này chỉ dành cho nhân viên');
+        await sendMessage(chatId, [
+          uiHeader('⛔ <b>Nhóm nhân viên</b>', 'Chỉ dành cho nhân viên cửa hàng'),
+          '',
+          'Nhóm này không dùng xác minh Admin/HR/Kế toán/Giám đốc.',
+          'Vui lòng bấm <b>Tôi là nhân viên</b> để báo lỗi.',
+        ].join('\n'), {
+          replyMarkup: { inline_keyboard: [[uiButton('👤 Tôi là nhân viên', 'id:employee')]] },
+        });
+        return;
+      }
       await answerCallbackQuery(callbackId, 'Chọn chức vụ');
       const session = freshSession(sessionKey);
       session.state = 'AWAIT_PRIVILEGED_ROLE';
       session.data.target_chat_id = chatId;
       session.data.chat_type = chatType;
+      session.data.chat_title = chatTitle;
       session.data.telegram_user_id = userId;
       session.data.telegram_username = username;
       session.data.sender_name = fullName;
@@ -924,7 +1042,7 @@ export class SupportBotService {
 
     if (data === 'help:main') {
       await answerCallbackQuery(callbackId, '');
-      await this.sendHelp(chatId, group);
+      await this.sendHelp(chatId, group, chatTitle);
       return;
     }
 
@@ -933,11 +1051,12 @@ export class SupportBotService {
       const session = freshSession(sessionKey);
       session.data.target_chat_id = chatId;
       session.data.chat_type = chatType;
+      session.data.chat_title = chatTitle;
       session.data.telegram_user_id = userId;
       session.data.telegram_username = username;
       session.data.sender_name = fullName;
       await this.save(session);
-      await this.sendWelcome(chatId, undefined, group);
+      await this.sendWelcome(chatId, undefined, group, chatTitle);
       return;
     }
 
@@ -978,6 +1097,10 @@ export class SupportBotService {
     }
 
     if (data.startsWith('role:')) {
+      if (isEmployeeOnlyGroup(chatId)) {
+        await answerCallbackQuery(callbackId, 'Nhóm này chỉ dành cho nhân viên');
+        return;
+      }
       const session = await this.loadSession(sessionKey);
       if (session.state !== 'AWAIT_PRIVILEGED_ROLE' && session.state !== 'AWAIT_PRIVILEGED_CODE') {
         await answerCallbackQuery(callbackId, 'Phiên đã hết, gõ /start để bắt đầu lại');

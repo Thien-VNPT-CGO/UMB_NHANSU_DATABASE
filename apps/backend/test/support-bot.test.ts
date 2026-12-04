@@ -12,7 +12,7 @@ import { parseAiResponse } from '../src/services/support/ai.client.js';
 import { redactSecrets } from '../src/services/support/error-buffer.js';
 import { splitTelegramText } from '../src/services/support/telegram.client.js';
 import { collectSupportDiagnostics } from '../src/services/support/diagnostics.service.js';
-import { supportSessionKey } from '../src/services/support/support-bot.service.js';
+import { branchFromGroupTitle, buildWelcomeKeyboard, getEmployeeGroupIds, supportSessionKey } from '../src/services/support/support-bot.service.js';
 
 const EMPLOYEES = [
   {
@@ -166,4 +166,49 @@ test('supportSessionKey: chat riêng dùng chat ID, nhóm tách phiên theo từ
   );
   // Thiếu user ID (một số update đặc biệt) thì quay về khóa theo chat.
   assert.equal(supportSessionKey('-1001234567890', 'supergroup', ''), '-1001234567890');
+});
+
+test('branchFromGroupTitle: lấy số chi nhánh từ tên nhóm', () => {
+  assert.equal(branchFromGroupTitle('Ủm Bò Milk AI - 130'), '130');
+  assert.equal(branchFromGroupTitle('Ủm Bò Milk AI - 261'), '261');
+  assert.equal(branchFromGroupTitle('Nhân Sự AI - Hỗ trợ 24/7'), '');
+  assert.equal(branchFromGroupTitle('Nhóm chi nhánh: 45'), '45');
+  assert.equal(branchFromGroupTitle(''), '');
+});
+
+test('getEmployeeGroupIds: mặc định dùng nhóm hỗ trợ, có thể ghi đè riêng', () => {
+  const keys = ['SUPPORT_SUPPORT_GROUP_IDS', 'SUPPORT_EMPLOYEE_GROUP_IDS'];
+  const previous = new Map(keys.map(key => [key, process.env[key]]));
+  try {
+    process.env.SUPPORT_SUPPORT_GROUP_IDS = '-100111,-100222';
+    delete process.env.SUPPORT_EMPLOYEE_GROUP_IDS;
+    assert.deepEqual(getEmployeeGroupIds(), ['-100111', '-100222']);
+
+    process.env.SUPPORT_EMPLOYEE_GROUP_IDS = '-100333';
+    assert.deepEqual(getEmployeeGroupIds(), ['-100333']);
+  } finally {
+    for (const key of keys) {
+      const value = previous.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('buildWelcomeKeyboard: nhóm nhân viên chỉ có nút nhân viên theo chi nhánh', () => {
+  const employee = buildWelcomeKeyboard({ employeeOnly: true, branch: '130' });
+  const callbacks = employee.inline_keyboard.flat().map((button: any) => button.callback_data);
+  assert.deepEqual(callbacks, ['id:employee', 'help:main', 'id:chat']);
+  assert.ok(employee.inline_keyboard[0][0].text.includes('130'));
+  assert.ok(!callbacks.includes('id:privileged'));
+
+  const full = buildWelcomeKeyboard({});
+  const fullCallbacks = full.inline_keyboard.flat().map((button: any) => button.callback_data);
+  assert.ok(fullCallbacks.includes('id:employee'));
+  assert.ok(fullCallbacks.includes('id:privileged'));
+
+  const internal = buildWelcomeKeyboard({ internal: true });
+  const internalCallbacks = internal.inline_keyboard.flat().map((button: any) => button.callback_data);
+  assert.ok(internalCallbacks.includes('id:privileged'));
+  assert.ok(!internalCallbacks.includes('id:employee'));
 });
