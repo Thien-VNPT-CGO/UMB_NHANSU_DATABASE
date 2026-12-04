@@ -543,7 +543,7 @@ export class SupportBotService {
 
   private privacyNote(session: SupportSession): string {
     return isGroupChat(String(session.data?.chat_type || 'private'))
-      ? '\n\n🔒 <i>Bạn đang ở trong nhóm — thành viên khác có thể thấy nội dung và SĐT. Cần bảo mật, hãy nhắn riêng bot.</i>'
+      ? `\n\n${uiTip('Bạn đang ở trong nhóm — thành viên khác có thể thấy nội dung và SĐT. Cần bảo mật, hãy nhắn riêng bot.')}`
       : '';
   }
 
@@ -862,6 +862,9 @@ export class SupportBotService {
       // Nhóm lạ: im lặng để bot không trả lời mọi nhóm mà nó được thêm vào.
       return;
     }
+
+    // Kênh thông báo: im lặng với tin nhắn thường để không nhiễu kênh.
+    if (group && isHrFeedGroup(chatId) && !isBotAddressed(message)) return;
 
     const sessionKey = supportSessionKey(chatId, chatType, userId);
     const session = await this.loadSession(sessionKey);
