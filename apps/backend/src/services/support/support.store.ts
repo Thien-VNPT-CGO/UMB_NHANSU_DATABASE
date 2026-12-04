@@ -1,3 +1,4 @@
+import { Pool, QueryResult, QueryResultRow } from 'pg';
 import { isPostgresConfigured, pgQuery } from '../../config/database.js';
 
 /**
@@ -96,6 +97,46 @@ const memTickets = new Map<string, SupportTicket>();
 const memSessions = new Map<string, SupportSession>();
 const MAX_MEM_TICKETS = 300;
 let initialized = false;
+let supportPool: Pool | null = null;
+
+/**
+ * Kết nối PostgreSQL riêng cho module hỗ trợ.
+ * Dùng SUPPORT_DATABASE_URL để KHÔNG kích hoạt PostgresStore cho toàn bộ hệ thống
+ * (production đang chạy Google Sheets; thêm DATABASE_URL sẽ đổi nguồn dữ liệu).
+ */
+function supportDbUrl(): string {
+  return String(process.env.SUPPORT_DATABASE_URL || '').trim();
+}
+
+function isSupportDbConfigured(): boolean {
+  return !!supportDbUrl() || isPostgresConfigured();
+}
+
+function getSupportPool(): Pool {
+  if (!supportPool) {
+    supportPool = new Pool({
+      connectionString: supportDbUrl(),
+      max: Math.max(1, Number(process.env.SUPPORT_DATABASE_POOL_MAX) || 4),
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+      ...(/^(1|true|yes)$/i.test(String(process.env.SUPPORT_DATABASE_SSL || '').trim())
+        ? { ssl: { rejectUnauthorized: false } }
+        : {}),
+    });
+    supportPool.on('error', err => {
+      console.error('[support-store] Lỗi pool rảnh:', err?.message || err);
+    });
+  }
+  return supportPool;
+}
+
+async function storeQuery<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params: any[] = [],
+): Promise<QueryResult<T>> {
+  if (supportDbUrl()) return getSupportPool().query<T>(text, params);
+  return pgQuery<T>(text, params);
+}
 
 function rememberTicket(ticket: SupportTicket): void {
   memTickets.set(ticket.ticket_id, clone(ticket));
@@ -119,12 +160,12 @@ function nowIso(): string {
 export async function initSupportStore(): Promise<void> {
   if (initialized) return;
   initialized = true;
-  if (!isPostgresConfigured()) {
+  if (!isSupportDbConfigured()) {
     console.warn('[support-store] PostgreSQL chưa cấu hình — ticket hỗ trợ lưu tạm trong RAM.');
     return;
   }
   try {
-    await pgQuery(`
+    await storeQuery(`
       CREATE TABLE IF NOT EXISTS support_tickets (
         ticket_id text PRIMARY KEY,
         status text NOT NULL,
@@ -133,9 +174,9 @@ export async function initSupportStore(): Promise<void> {
         updated_at timestamptz NOT NULL DEFAULT now()
       )
     `);
-    await pgQuery(`CREATE INDEX IF NOT EXISTS support_tickets_status_idx ON support_tickets(status)`);
-    await pgQuery(`CREATE INDEX IF NOT EXISTS support_tickets_created_idx ON support_tickets(created_at DESC)`);
-    await pgQuery(`
+    await storeQuery(`CREATE INDEX IF NOT EXISTS support_tickets_status_idx ON support_tickets(status)`);
+    await storeQuery(`CREATE INDEX IF NOT EXISTS support_tickets_created_idx ON support_tickets(created_at DESC)`);
+    await storeQuery(`
       CREATE TABLE IF NOT EXISTS support_sessions (
         chat_id text PRIMARY KEY,
         data jsonb NOT NULL,
@@ -149,7 +190,7 @@ export async function initSupportStore(): Promise<void> {
 }
 
 function usePostgres(): boolean {
-  return isPostgresConfigured();
+  return isSupportDbConfigured();
 }
 
 export async function getSession(chatId: string): Promise<SupportSession | null> {
@@ -160,7 +201,7 @@ export async function getSession(chatId: string): Promise<SupportSession | null>
     return found ? clone(found) : null;
   }
   try {
-    const result = await pgQuery<{ data: SupportSession }>('SELECT data FROM support_sessions WHERE chat_id = $1', [id]);
+    const result = await storeQuery<{ data: SupportSession }>('SELECT data FROM support_sessions WHERE chat_id = $1', [id]);
     const row = result.rows[0]?.data;
     return row ? clone(row) : null;
   } catch (err: any) {
@@ -177,7 +218,7 @@ export async function saveSession(session: SupportSession): Promise<void> {
   memSessions.set(id, clone(session));
   if (!usePostgres()) return;
   try {
-    await pgQuery(
+    await storeQuery(
       `INSERT INTO support_sessions (chat_id, data, updated_at)
        VALUES ($1, $2::jsonb, now())
        ON CONFLICT (chat_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
@@ -194,7 +235,7 @@ export async function deleteSession(chatId: string): Promise<void> {
   memSessions.delete(id);
   if (!usePostgres()) return;
   try {
-    await pgQuery('DELETE FROM support_sessions WHERE chat_id = $1', [id]);
+    await storeQuery('DELETE FROM support_sessions WHERE chat_id = $1', [id]);
   } catch (err: any) {
     console.warn('[support-store] deleteSession failed:', err?.message || err);
   }
@@ -207,7 +248,7 @@ export async function createTicket(ticket: SupportTicket): Promise<SupportTicket
   rememberTicket(record);
   if (usePostgres()) {
     try {
-      await pgQuery(
+      await storeQuery(
         `INSERT INTO support_tickets (ticket_id, status, data, created_at, updated_at)
          VALUES ($1, $2, $3::jsonb, $4::timestamptz, now())`,
         [record.ticket_id, record.status, JSON.stringify(record), record.created_at],
@@ -236,7 +277,7 @@ export async function updateTicket(
   rememberTicket(next);
   if (usePostgres()) {
     try {
-      await pgQuery(
+      await storeQuery(
         `UPDATE support_tickets SET status = $2, data = $3::jsonb, updated_at = now() WHERE ticket_id = $1`,
         [id, next.status, JSON.stringify(next)],
       );
@@ -252,7 +293,7 @@ export async function getTicket(ticketId: string): Promise<SupportTicket | null>
   if (!id) return null;
   if (usePostgres()) {
     try {
-      const result = await pgQuery<{ data: SupportTicket }>('SELECT data FROM support_tickets WHERE ticket_id = $1', [id]);
+      const result = await storeQuery<{ data: SupportTicket }>('SELECT data FROM support_tickets WHERE ticket_id = $1', [id]);
       const row = result.rows[0]?.data;
       if (row) return clone(row);
     } catch (err: any) {
@@ -269,11 +310,11 @@ export async function listTickets(options: { status?: string; limit?: number } =
   if (usePostgres()) {
     try {
       const result = status && status !== 'ALL'
-        ? await pgQuery<{ data: SupportTicket }>(
+        ? await storeQuery<{ data: SupportTicket }>(
             'SELECT data FROM support_tickets WHERE status = $1 ORDER BY created_at DESC LIMIT $2',
             [status, limit],
           )
-        : await pgQuery<{ data: SupportTicket }>(
+        : await storeQuery<{ data: SupportTicket }>(
             'SELECT data FROM support_tickets ORDER BY created_at DESC LIMIT $1',
             [limit],
           );

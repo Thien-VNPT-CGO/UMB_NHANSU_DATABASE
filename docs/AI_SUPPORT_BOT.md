@@ -141,11 +141,13 @@ Bot từ chối:
 Hai bảng PostgreSQL riêng (tự tạo khi khởi động), không ảnh hưởng PostgresStore/đồng bộ Sheet:
 
 - `support_tickets` — ticket + hội thoại + chẩn đoán AI + trạng thái + link PR.
-- `support_sessions` — trạng thái hội thoại Telegram theo chat.
+- `support_sessions` — trạng thái hội thoại Telegram theo chat/nhóm.
+
+Kết nối DB dùng **`SUPPORT_DATABASE_URL`** (ví dụ `postgresql://ubm:matkhau@postgres:5432/ubm_hr`). Không đặt `DATABASE_URL` chỉ để lưu ticket, vì biến đó sẽ chuyển toàn bộ ứng dụng sang PostgreSQL thay vì Google Sheets.
 
 Ảnh lưu tại `SUPPORT_ATTACHMENT_DIR/<ticket>/`. Không lưu base64 trong DB.
 
-Nếu chưa cấu hình PostgreSQL, ticket lưu tạm trong RAM (mất khi restart) — chỉ dùng dev.
+Nếu chưa cấu hình `SUPPORT_DATABASE_URL` (và `DATABASE_URL`/`PGHOST` cũng trống), ticket lưu tạm trong RAM (mất khi restart) — chỉ dùng dev.
 
 ## 5. API quản trị
 
