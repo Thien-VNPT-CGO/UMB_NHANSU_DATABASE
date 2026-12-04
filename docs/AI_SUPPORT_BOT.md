@@ -133,6 +133,31 @@ Trong nhóm này bot hoạt động khác nhóm hỗ trợ thường:
 - Có thể đổi PIN bằng `SUPPORT_ACCESS_CODE_ADMIN`, `SUPPORT_ACCESS_CODE_HR`, `SUPPORT_ACCESS_CODE_FINANCE`, `SUPPORT_ACCESS_CODE_DIRECTOR`.
 - Nhân viên thường bấm "nhân viên" hoặc gửi nội dung khi chưa xác minh sẽ bị từ chối và được hướng dẫn sang nhóm hỗ trợ chung.
 
+### Kênh thông báo vận hành nhân sự (realtime)
+
+Nhóm `-1005948491887` là **nhóm nhận tin**, không phải nhóm hỗ trợ sự cố. Bot tự gửi thông báo realtime khi hệ thống phát sinh:
+
+```env
+SUPPORT_HR_FEED_CHAT_ID=-1005948491887
+SUPPORT_HR_FEED_ENABLED=1
+```
+
+- Phiếu **đổi ca / nhường ca** (tạo, nhận hỗ trợ, phản hồi, duyệt/từ chối).
+- **Đăng ký lịch OFF** tuần và lịch OFF của nhân viên thử việc.
+- **Điểm danh** vào ca / ra ca.
+- **Phiếu quên check-in / check-out**, bổ sung công, lỗi GPS.
+- **Ứng viên mới** (kể cả hồ sơ tự lên từ Google Form).
+- **Lịch phỏng vấn** mới, nhắc trước giờ PV, ứng viên vắng PV.
+- **Nhân viên bắt đầu / kết thúc thử việc** (chuyển chính thức).
+- **Lịch làm việc được phát hành** theo chi nhánh/tuần.
+
+Lưu ý:
+
+- Chỉ cần bot là thành viên nhóm; không cần bật privacy mode hay thêm nhóm này vào `SUPPORT_SUPPORT_GROUP_IDS`.
+- Tin nhắn được giãn cách ~3 giây/tin để tránh giới hạn 20 tin/phút của Telegram; sự kiện dồn dập sẽ vào hàng đợi.
+- Đặt `SUPPORT_HR_FEED_ENABLED=0` để tạm tắt kênh mà không cần xóa cấu hình.
+- Kiểm tra kết nối: `POST /api/support/hr-feed/test` (Admin/Giám đốc) hoặc xem `GET /api/support/status` mục `hrFeed`.
+
 ### Đăng ký webhook
 
 Sau khi deploy backend:

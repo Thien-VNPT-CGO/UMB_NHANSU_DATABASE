@@ -102,6 +102,15 @@ import { contractKeyOf } from './utils/contracts.js';
 import { PayrollService, financeSheetsSyncState } from './services/payroll.service.js';
 import { NotificationsService } from './services/notifications.service.js';
 import { createSupportBotService, recordSupportError } from './services/support/index.js';
+import {
+  getHrFeedChatId,
+  initHrFeed,
+  isHrFeedEnabled,
+  notifyHrFeed,
+  notifyHrFeedFromBroadcast,
+  notifyHrFeedFromNotification,
+  sendHrFeedTest,
+} from './services/support/hr-feed.service.js';
 import { autoRemindersTick, sendCheckinReminderForShift } from './services/auto-reminders.service.js';
 import {
   adminPasswordStatusById,
@@ -514,6 +523,8 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     getIo: () => app.get('io'),
   });
   supportBotService.init().catch(err => console.warn('[support-bot] init failed:', err?.message || err));
+  // Kênh Telegram nhận thông báo vận hành nhân sự realtime (nhóm riêng).
+  initHrFeed();
   const payslipDriveService = new PayslipDriveService(adapter);
   payrollService.setPayslipDriveService(payslipDriveService);
   // Drive sync cần Bảng chấm công TƯƠI — invalidate cache 45s của PayrollService
@@ -586,6 +597,9 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         payrollService.invalidateFinanceTimesheetCache();
       }
     } catch { /* cache invalidation không được làm hỏng nghiệp vụ */ }
+    // Kênh Telegram "Thông báo vận hành Nhân sự" (nhóm -1005948491887):
+    // chỉ xử lý các sự kiện chưa có thông báo human-readable riêng.
+    try { notifyHrFeedFromBroadcast(entity, data); } catch { /* non-fatal */ }
   };
 
   // ---------------------------------------------------------------------
@@ -1872,6 +1886,9 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     } catch {
       // non-fatal
     }
+    // Kênh Telegram "Thông báo vận hành Nhân sự": chuyển các thông báo
+    // đổi ca / nghỉ / điểm danh / bù công sang nhóm realtime.
+    try { notifyHrFeedFromNotification(notif); } catch { /* non-fatal */ }
   };
 
   // Ping siêu nhẹ cho UptimeRobot/monitor: KHÔNG chạm adapter/database/Sheets,
@@ -4487,6 +4504,27 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         await (adapter as any)?.pushCandidatesNow?.();
       } catch { /* best-effort */ }
       broadcastUpdate('candidates', { action: 'schedule-interview', id: submissionId });
+      // Kênh Telegram vận hành: thông báo lịch phỏng vấn mới kèm tên/giờ/chi nhánh.
+      try {
+        const cand: any = (result as any)?.result || result || {};
+        const day = String(interviewDate || '').slice(0, 10);
+        const dayText = /^\d{4}-\d{2}-\d{2}$/.test(day) ? day.split('-').reverse().join('/') : day;
+        notifyHrFeed({
+          category: 'INTERVIEW',
+          title: 'Lịch phỏng vấn mới',
+          person: {
+            name: cand.full_name,
+            code: cand.phone_normalized || cand.phone,
+            branch: cand.branch_name || cand.preferred_branch_id,
+          },
+          lines: [
+            dayText ? `📅 Ngày: ${dayText}` : '',
+            timeSlot ? `🕘 Giờ: ${String(timeSlot).slice(0, 5)}` : '',
+            cand.apply_position ? `💼 Vị trí: ${cand.apply_position}` : '',
+          ],
+          dedupeKey: `interview:${submissionId}:${day}:${String(timeSlot || '')}`,
+        });
+      } catch { /* non-fatal */ }
       res.json(result);
     } catch (err: any) {
       const msg = String(err?.message || 'Lỗi xếp lịch phỏng vấn');
@@ -5444,7 +5482,15 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         const result = await schedulesService.publishWeekSchedule(branchId, req.params.week, req.user!.id);
         // Hàng đợi single-writer trả { operationId, result } → bóc payload thật.
         const published = (result as any)?.result ?? result;
-        broadcastUpdate('schedules', { action: 'publish', branchId, week: req.params.week });
+        broadcastUpdate('schedules', {
+          action: 'publish',
+          branchId,
+          week: req.params.week,
+          count: Number((published as any)?.count) || 0,
+          employeeCount: Array.isArray((published as any)?.employeeIds)
+            ? (published as any).employeeIds.filter((id: any) => id && id !== 'ALL').length
+            : 0,
+        });
         // HR publish lịch tuần → báo inbox từng NV có ca trong tuần để cổng NV
         // tự mở lịch tuần đó cho NV xem (kể cả NV mở app sau, không realtime).
         // Chỉ báo khi có ca vừa được duyệt (count > 0) để bấm publish lặp không spam.
@@ -6944,6 +6990,22 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const emp = await employeesService.getEmployee(employeeId).catch(() => null);
       const branchId = req.body.branchId || (emp as any)?.default_branch_id || 'CN130';
       const result = await schedulesService.replaceWeeklyOff({ employeeId, branchId, day1, day2, reason });
+      // Kênh Telegram vận hành: thông báo đăng ký lịch OFF tuần kèm tên NV.
+      try {
+        const dates = [...new Set([day1, day2].map(value => String(value || '').slice(0, 10)).filter(Boolean))]
+          .map(value => value.split('-').reverse().join('/'));
+        notifyHrFeed({
+          category: 'OFF',
+          title: 'Đăng ký lịch OFF tuần',
+          person: {
+            name: (emp as any)?.full_name,
+            code: (emp as any)?.employee_code,
+            branch: branchId,
+          },
+          lines: [dates.length ? `🗓️ Ngày OFF: ${dates.join(', ')}` : ''],
+          dedupeKey: `weekly-off:${employeeId}:${dates.join(',')}`,
+        });
+      } catch { /* non-fatal */ }
       broadcastUpdate('leaves', { action: 'weekly-off-replace', leaves: result.result.leaves });
       res.json(result);
     } catch (err: any) {
@@ -7384,6 +7446,31 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const result: any = queued?.result ?? queued;
       // Realtime 100%: HR/Store thấy phiếu + ảnh bằng chứng ngay, không đợi poll 15s.
       broadcastUpdate('adjustments', { action: 'created', id: result?.adjustment_id, employeeId });
+      // Kênh Telegram vận hành: báo phiếu quên check-in/out hoặc bổ sung công.
+      try {
+        const adjEmp = employeeId ? await employeesService.getEmployee(employeeId).catch(() => null) : null;
+        const reason = String(result?.reason || '');
+        const kind = /QUEN_CHECKIN/i.test(reason) ? 'Quên check-in'
+          : /QUEN_CHECKOUT/i.test(reason) ? 'Quên check-out'
+            : /LOI_GPS/i.test(reason) ? 'Lỗi GPS'
+              : /BU_CONG_NGAY/i.test(reason) ? 'Bù công ngày'
+                : 'Bổ sung công';
+        notifyHrFeed({
+          category: 'MISSED_PUNCH',
+          title: `Phiếu ${kind.toLowerCase()} mới`,
+          person: {
+            name: (adjEmp as any)?.full_name,
+            code: (adjEmp as any)?.employee_code,
+            branch: result?.branch_id || (adjEmp as any)?.default_branch_id,
+          },
+          lines: [
+            result?.minutes_requested ? `⏱️ Số phút đề nghị: ${result.minutes_requested}` : '',
+            reason ? `📝 Lý do: ${reason}` : '',
+            result?.adjustment_id ? `🆔 Mã phiếu: ${result.adjustment_id}` : '',
+          ],
+          dedupeKey: `adjustment:${result?.adjustment_id || `${employeeId}:${reason}`}`,
+        });
+      } catch { /* non-fatal */ }
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -10527,6 +10614,7 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       res.json({
         ...supportBotService.getConfigStatus(),
         telegramBot: { ok: me.ok, username: (me as any)?.result?.username || '' },
+        hrFeed: { enabled: isHrFeedEnabled(), chatId: getHrFeedChatId() },
         counts,
         total: tickets.length,
       });
@@ -10614,6 +10702,12 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
   app.post('/support/telegram/test', authMiddleware, requireRole(['ADMIN', 'DIRECTOR']), async (_req, res) => {
     const result = await supportBotService.sendTestToAdmins();
     res.json(result);
+  });
+
+  // Gửi 1 tin kiểm tra vào nhóm "Thông báo vận hành Nhân sự" (mặc định -1005948491887).
+  app.post('/support/hr-feed/test', authMiddleware, requireRole(['ADMIN', 'DIRECTOR']), async (_req, res) => {
+    const result = await sendHrFeedTest();
+    res.status(result.ok ? 200 : 400).json(result);
   });
 
   // --- 404 cho API: luôn trả JSON tiếng Việt thay vì trang HTML mặc định của Express ---

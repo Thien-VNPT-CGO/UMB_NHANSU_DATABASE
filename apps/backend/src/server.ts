@@ -49,6 +49,7 @@ import { evRealtimeService } from './services/milkroute/ev-realtime.service.js';
 import { getDriveBackupScheduler } from './services/backup-drive.service.js';
 import { getSheetsBackupScheduler } from './services/sheets-backup.service.js';
 import { verifyViolationToken } from './services/violation.service.js';
+import { isHrFeedEnabled, notifyHrFeed } from './services/support/hr-feed.service.js';
 
 const PORT = process.env.PORT || 4005;
 
@@ -511,6 +512,49 @@ server.listen(Number(PORT), '0.0.0.0', async () => {
       .refreshCandidatesOnly(adapter)
       .catch((err: any) => console.warn('[sheets-candidate-tick] lỗi:', err?.message || err));
   }, candidateRefreshMs);
+
+  // Kênh Telegram vận hành: phát hiện ứng viên mới (kể cả hồ sơ tự lên từ Google
+  // Form, không đi qua endpoint import). Lần chạy đầu chỉ ghi nhận danh sách hiện
+  // có để không bắn lại toàn bộ hồ sơ cũ sau mỗi lần restart.
+  let hrFeedKnownCandidates: Set<string> | null = null;
+  const hrFeedCandidateTick = async () => {
+    if (!isHrFeedEnabled()) return;
+    const list = await services.employeesService.listCandidates().catch(() => null);
+    if (!Array.isArray(list) || list.length === 0) return;
+    const current = new Set(
+      list.map((candidate: any) => String(candidate?.submission_id || '')).filter(Boolean),
+    );
+    if (hrFeedKnownCandidates === null) {
+      hrFeedKnownCandidates = current;
+      return;
+    }
+    const fresh = list.filter((candidate: any) => {
+      const id = String(candidate?.submission_id || '');
+      return id
+        && !hrFeedKnownCandidates!.has(id)
+        && String(candidate?.status || 'NEW').toUpperCase() === 'NEW';
+    });
+    for (const candidate of fresh) {
+      notifyHrFeed({
+        category: 'CANDIDATE',
+        title: 'Ứng viên mới',
+        person: {
+          name: candidate.full_name,
+          code: candidate.phone_normalized || candidate.phone,
+          branch: candidate.branch_name || candidate.preferred_branch_id,
+        },
+        lines: [
+          candidate.apply_position ? `💼 Vị trí: ${candidate.apply_position}` : '',
+          candidate.registered_shift ? `🕘 Ca đăng ký: ${candidate.registered_shift}` : '',
+          candidate.screening_result ? `🤖 Sàng lọc AI: ${candidate.screening_result}` : '',
+        ],
+        dedupeKey: `candidate-new:${candidate.submission_id}`,
+      });
+    }
+    hrFeedKnownCandidates = current;
+  };
+  setTimeout(() => { void hrFeedCandidateTick(); }, 75_000);
+  setInterval(() => { void hrFeedCandidateTick(); }, 60_000);
 
   // Chẩn đoán đường GHI Google: khi hàng đợi append báo timeout, /health cần
   // phân biệt "Google chặn POST" hay "Sheet/quota" — probe chạy nền, POST no-op.
@@ -1132,11 +1176,30 @@ server.listen(Number(PORT), '0.0.0.0', async () => {
   // để pull dữ liệu Sheet đầu tiên xong rồi mới heal — không heal khi rỗng.
   const employeesReconcileTickSafe = () => {
     (services.employeesService as any).reconcileProbationStatuses()
-      .then((r: any) => {
+      .then(async (r: any) => {
         if (r && r.promoted && r.promoted.length > 0) {
           try {
             io.emit('data:updated', { entity: 'employees', data: { action: 'auto-promote-official', employees: r.promoted }, timestamp: new Date().toISOString() });
           } catch { /* non-fatal */ }
+          for (const employeeId of r.promoted as string[]) {
+            try {
+              const emp: any = await services.employeesService.getEmployee(employeeId).catch(() => null);
+              notifyHrFeed({
+                category: 'PROBATION',
+                title: 'Nhân viên kết thúc thử việc — tự chuyển chính thức',
+                person: {
+                  name: emp?.full_name,
+                  code: emp?.employee_code,
+                  branch: emp?.default_branch_id,
+                },
+                lines: [
+                  emp?.official_date ? `📆 Ngày chính thức: ${String(emp.official_date).split('-').reverse().join('/')}` : '',
+                  '🤖 Hệ thống tự chuyển vì ngày chính thức đã đến.',
+                ],
+                dedupeKey: `probation-auto-end:${employeeId}:${emp?.official_date || r.today}`,
+              });
+            } catch { /* non-fatal */ }
+          }
         }
       })
       .catch((err: any) => console.warn('[employees-reconcile] tick error:', err?.message || err));
@@ -1162,6 +1225,16 @@ server.listen(Number(PORT), '0.0.0.0', async () => {
               metadata: { submissionId: item.submissionId },
               targetRoles: ['ADMIN', 'HR'],
               timestamp: new Date().toISOString(),
+            });
+            notifyHrFeed({
+              category: 'INTERVIEW',
+              title: `Sắp tới giờ phỏng vấn — còn ${item.minutesLeft} phút`,
+              person: { name: item.candidateName },
+              lines: [
+                `📅 Ngày: ${String(item.date || '').split('-').reverse().join('/')}`,
+                `🕘 Giờ: ${item.timeSlot}`,
+              ],
+              dedupeKey: `interview-remind:${item.submissionId}:${item.date}:${item.timeSlot}`,
             });
           } catch { /* non-fatal */ }
         }
@@ -1223,6 +1296,13 @@ server.listen(Number(PORT), '0.0.0.0', async () => {
               metadata: { submissionId: m.submissionId },
               targetRoles: ['ADMIN', 'HR'],
               timestamp: new Date().toISOString(),
+            });
+            notifyHrFeed({
+              category: 'INTERVIEW',
+              title: 'Ứng viên vắng phỏng vấn không phép',
+              person: { name: m.candidateName },
+              lines: ['⏰ Quá giờ hẹn 30 phút không xác nhận — lịch đã tự hủy.'],
+              dedupeKey: `interview-noshow:${m.submissionId}`,
             });
           } catch { /* non-fatal */ }
         }
