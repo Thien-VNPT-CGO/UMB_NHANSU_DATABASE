@@ -185,3 +185,36 @@ export async function setWebhook(url: string, secretToken?: string): Promise<Tel
 export async function deleteWebhook(): Promise<TelegramSendResult> {
   return callTelegram('deleteWebhook', { drop_pending_updates: false });
 }
+
+export interface BotCommand {
+  command: string;
+  description: string;
+}
+
+/** Đăng ký menu lệnh hiển thị trong Telegram. */
+export async function setMyCommands(commands: BotCommand[]): Promise<TelegramSendResult> {
+  return callTelegram('setMyCommands', { commands });
+}
+
+/** Mô tả đầy đủ khi mở profile bot. */
+export async function setMyDescription(description: string): Promise<TelegramSendResult> {
+  return callTelegram('setMyDescription', { description: String(description || '').slice(0, 512) });
+}
+
+/** Mô tả ngắn trong danh sách chat. */
+export async function setMyShortDescription(description: string): Promise<TelegramSendResult> {
+  return callTelegram('setMyShortDescription', { short_description: String(description || '').slice(0, 120) });
+}
+
+/** Bỏ inline keyboard sau khi Admin đã bấm (tránh bấm lặp). */
+export async function editMessageReplyMarkup(
+  chatId: string | number,
+  messageId: number,
+  replyMarkup?: InlineKeyboardMarkup,
+): Promise<TelegramSendResult> {
+  return callTelegram('editMessageReplyMarkup', {
+    chat_id: chatId,
+    message_id: messageId,
+    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+  });
+}
