@@ -210,11 +210,13 @@ export function notifyHrFeedFromNotification(notif: {
   const type = String(notif.type || '').toUpperCase();
   if (!type || ['SYSTEM', 'TEST', 'PIN_CHANGED', 'PIN_SENT'].includes(type)) return;
 
+  const title = String(notif.title || '');
   const category: HrFeedCategory | null =
     type === 'SWAP' ? 'SHIFT'
       : type === 'LEAVE' ? 'OFF'
         : type === 'CANDIDATE' ? 'CANDIDATE'
-          : type === 'ADJUSTMENT' ? 'MISSED_PUNCH'
+          : type === 'ADJUSTMENT'
+            ? (/cập nhật ca|đổi ca|nhường ca/i.test(title) ? 'SHIFT' : 'MISSED_PUNCH')
             : (type === 'CHECKIN' || type === 'CHECKOUT' || type === 'INFO') ? 'ATTENDANCE'
               : null;
   if (!category) return;
@@ -354,20 +356,6 @@ export function notifyHrFeedFromBroadcast(entity: string, data?: any): void {
         leaves[0]?.employee_id ? `👤 Mã NV: ${leaves[0].employee_id}` : '',
       ],
       dedupeKey: `weekly-off:${leaves[0]?.employee_id || ''}:${dates.join(',')}`,
-    });
-    return;
-  }
-
-  if (ent === 'leaves' && action === 'probation-off') {
-    const offDates = Array.isArray(data?.offDates) ? data.offDates.map(dateText) : [];
-    notifyHrFeed({
-      category: 'OFF',
-      title: 'Nhân viên thử việc đăng ký lịch OFF',
-      lines: [
-        data?.employeeId ? `👤 Mã NV: ${data.employeeId}` : '',
-        offDates.length ? `🗓️ Ngày OFF: ${offDates.join(', ')}` : '',
-      ],
-      dedupeKey: `probation-off:${data?.employeeId || ''}:${offDates.join(',')}`,
     });
     return;
   }

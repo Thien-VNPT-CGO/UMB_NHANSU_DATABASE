@@ -241,6 +241,9 @@ export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUs
               <button onClick={() => { void callAction('/support/telegram/test', 'Gửi test'); }} disabled={!!busy} style={btnStyle('ghost')}>
                 <Send size={15} /> Gửi test Admin
               </button>
+              <button onClick={() => { void callAction('/support/hr-feed/test', 'Gửi test kênh HR'); }} disabled={!!busy} style={btnStyle('ghost')}>
+                <Send size={15} /> Test kênh HR
+              </button>
             </>
           )}
         </div>
@@ -269,6 +272,9 @@ export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUs
           )}
           {(config.telegram?.internalGroupIds || []).length > 0 && (
             <ConfigPill ok label={`${config.telegram.internalGroupIds.length} nhóm nội bộ`} />
+          )}
+          {config.hrFeed?.chatId && (
+            <ConfigPill ok={config.hrFeed.enabled} label={`Kênh HR ${config.hrFeed.enabled ? 'realtime' : 'đang tắt'}`} />
           )}
         </div>
       )}
