@@ -1960,6 +1960,7 @@ export class PayrollService {
           by: actorId,
         };
         let updated;
+        let autoDirectorSigned = false;
         if (role === 'nhanvien') {
           if (String(slip.employee_id) !== String(actorId) && String(slip.employee_code) !== String(actorId)) {
             throw new Error(ERROR_CODES.FORBIDDEN);
@@ -2026,16 +2027,37 @@ export class PayrollService {
               if (tmplGd?.name && !(gdSig as any).name) gdSig = { ...gdSig, name: tmplGd.name };
             } catch { /* tự ký tay vẫn hợp lệ */ }
           }
-          updated = await this.repo.updatePayslip(itemId, {
+          const updates: any = {
             [role === 'giamdoc' ? 'sign_giamdoc' : role === 'lap' ? 'sign_lap' : 'sign_quanly']: role === 'giamdoc' ? gdSig : (sig as any),
-          } as any);
+          };
+          // Kế toán ký lập = gửi phiếu cho Giám đốc duyệt. Theo quy trình mới,
+          // hệ thống tự duyệt luôn bằng chữ ký mẫu Giám đốc để không còn bước
+          // thủ công (Giám đốc chỉ cần theo dõi trong nhóm Nội bộ).
+          if (role === 'lap' && !(slip as any).sign_giamdoc) {
+            let tmplAuto: any = null;
+            try {
+              const settingsAuto: any = await this.repo.getSystemSettings();
+              tmplAuto = settingsAuto?.payroll_signatures;
+            } catch { /* không có mẫu vẫn gắn chữ ký tên */ }
+            const gdTmpl = tmplAuto?.giamdoc || tmplAuto?.quanly;
+            updates.sign_giamdoc = {
+              name: gdTmpl?.name || 'Giám đốc',
+              ...(gdTmpl?.img ? { img: gdTmpl.img } : {}),
+              at: new Date().toISOString(),
+              by: 'AUTO_FINANCE_SEND',
+            };
+            autoDirectorSigned = true;
+          }
+          updated = await this.repo.updatePayslip(itemId, updates as any);
         }
         this.notifySlipsChanged('sign', { itemId, role });
         // Không await full finance push trong request: updatePayslip/updatePayrollRunStatus
         // đã bền ở bộ nhớ + snapshot đĩa và tự đẩy tab PHIEU_LUONG/KY_LUONG nền.
         // Await 4-5 tab ở đây từng làm nút Ký quá 45s -> client báo "máy chủ xử lý lâu".
         this.scheduleFinanceToSheetsSync(1_500);
-        return updated;
+        return autoDirectorSigned
+          ? ({ ...(updated as any), _auto_director_signed: true } as any)
+          : updated;
       },
     });
     if (confirmedSlip && this.notificationsService) {
@@ -2081,15 +2103,14 @@ export class PayrollService {
         }
         let finalLapImg = lapImg;
         let finalLapName = lapName;
-        if (!finalLapImg) {
-          try {
-            const settings: any = await this.repo.getSystemSettings();
-            const tmpl = settings?.payroll_signatures;
-            if (tmpl?.lap?.img) {
-              finalLapImg = tmpl.lap.img;
-              finalLapName = finalLapName || tmpl.lap.name;
-            }
-          } catch {}
+        let tmpl: any = null;
+        try {
+          const settings: any = await this.repo.getSystemSettings();
+          tmpl = settings?.payroll_signatures;
+        } catch {}
+        if (!finalLapImg && tmpl?.lap?.img) {
+          finalLapImg = tmpl.lap.img;
+          finalLapName = finalLapName || tmpl.lap.name;
         }
         const updates: any = {};
         if (finalLapImg) {
@@ -2100,13 +2121,28 @@ export class PayrollService {
         if (Object.keys(updates).length === 0) {
           throw new Error('MISSING_SIGNATURE_IMAGES: chưa có ảnh chữ ký mẫu của Kế toán, vui lòng cài đặt chữ ký mẫu trước!');
         }
+        // Kế toán ký lập = gửi Giám đốc duyệt → tự duyệt luôn bằng mẫu chữ ký
+        // Giám đốc (không cần thao tác thủ công trên cổng Giám đốc).
+        let autoDirectorSigned = false;
+        if (!(slip as any).sign_giamdoc) {
+          const gdTmpl = tmpl?.giamdoc || tmpl?.quanly;
+          updates.sign_giamdoc = {
+            name: gdTmpl?.name || 'Giám đốc',
+            ...(gdTmpl?.img ? { img: gdTmpl.img } : {}),
+            at: new Date().toISOString(),
+            by: 'AUTO_FINANCE_SEND',
+          };
+          autoDirectorSigned = true;
+        }
         const updated = await this.repo.updatePayslip(itemId, updates);
         this.notifySlipsChanged('sign', { itemId });
         // Không await full finance push trong request: updatePayslip/updatePayrollRunStatus
         // đã bền ở bộ nhớ + snapshot đĩa và tự đẩy tab PHIEU_LUONG/KY_LUONG nền.
         // Await 4-5 tab ở đây từng làm nút Ký quá 45s -> client báo "máy chủ xử lý lâu".
         this.scheduleFinanceToSheetsSync(1_500);
-        return updated;
+        return autoDirectorSigned
+          ? ({ ...(updated as any), _auto_director_signed: true } as any)
+          : updated;
       },
     });
   }
@@ -2126,8 +2162,16 @@ export class PayrollService {
         if (!slip) throw new Error('PAYSLIP_NOT_FOUND');
         if (slip.status !== 'DRAFT') throw new Error(`SLIP_NOT_DRAFT: phiếu đang ở trạng thái ${slip.status}, không gửi lại!`);
 
-        // Tự động bổ sung chữ ký nếu body gửi lên hoặc hệ thống đã cấu hình chữ ký mẫu
+        // Tự động bổ sung chữ ký nếu body gửi lên hoặc hệ thống đã cấu hình chữ ký mẫu.
+        // Khi Kế toán "gửi" phiếu, hệ thống tự duyệt luôn bằng chữ ký mẫu Giám đốc
+        // (nếu Giám đốc chưa ký) — đúng luồng "Kế toán gửi là tự duyệt".
+        let autoDirectorSigned = false;
         const updates: any = {};
+        let tmpl: any = null;
+        try {
+          const settings: any = await this.repo.getSystemSettings();
+          tmpl = settings?.payroll_signatures;
+        } catch { /* dùng chữ ký client gửi lên nếu có */ }
         if (!(slip as any).sign_lap) {
           if (extraSignatures?.sign_lap?.img) {
             updates.sign_lap = {
@@ -2139,20 +2183,26 @@ export class PayrollService {
         }
         // Nếu thiếu chữ ký Kế toán, tự động nạp từ cấu hình chữ ký mẫu (signature-templates)
         if (!updates.sign_lap && !(slip as any).sign_lap) {
-          try {
-            const settings: any = await this.repo.getSystemSettings();
-            const tmpl = settings?.payroll_signatures;
-            if (tmpl?.lap?.img) {
-              updates.sign_lap = {
-                name: tmpl.lap.name || 'Kế toán viên',
-                img: tmpl.lap.img,
-                at: new Date().toISOString(),
-              };
-            }
-          } catch {}
+          if (tmpl?.lap?.img) {
+            updates.sign_lap = {
+              name: tmpl.lap.name || 'Kế toán viên',
+              img: tmpl.lap.img,
+              at: new Date().toISOString(),
+            };
+          }
         }
-        // Không tự ký thay Giám đốc — Giám đốc phải ký trên cổng Giám đốc.
-        // (Chữ ký quản lý chi nhánh không còn thuộc quy trình phiếu lương 3 bên.)
+        // Tự động ký Giám đốc khi Kế toán gửi (mẫu payroll_signatures.giamdoc).
+        // Không có ảnh mẫu vẫn gắn chữ ký tên để luồng "gửi là tự duyệt" không bị chặn.
+        if (!(slip as any).sign_giamdoc) {
+          const gdTmpl = tmpl?.giamdoc || tmpl?.quanly;
+          updates.sign_giamdoc = {
+            name: gdTmpl?.name || 'Giám đốc',
+            ...(gdTmpl?.img ? { img: gdTmpl.img } : {}),
+            at: new Date().toISOString(),
+            by: 'AUTO_FINANCE_PUBLISH',
+          };
+          autoDirectorSigned = true;
+        }
 
         if (Object.keys(updates).length > 0) {
           slip = await this.repo.updatePayslip(itemId, updates);
@@ -2171,7 +2221,7 @@ export class PayrollService {
         // đã bền ở bộ nhớ + snapshot đĩa và tự đẩy tab PHIEU_LUONG/KY_LUONG nền.
         // Await 4-5 tab ở đây từng làm nút Ký quá 45s -> client báo "máy chủ xử lý lâu".
         this.scheduleFinanceToSheetsSync(1_500);
-        return updated;
+        return { ...(updated as any), _auto_director_signed: autoDirectorSigned } as any;
       },
     });
     if (publishedSlip && this.notificationsService) {
@@ -2209,6 +2259,7 @@ export class PayrollService {
         if (!slips || slips.length === 0) throw new Error('PAYROLL_RUN_EMPTY: kỳ chưa có phiếu nào!');
         const published: string[] = [];
         const skipped: { itemId: string; employee: string; reason: string }[] = [];
+        let autoDirectorSigned = 0;
 
         // Lấy cấu hình chữ ký mẫu nếu có
         let tmpl: any = null;
@@ -2225,11 +2276,28 @@ export class PayrollService {
             continue;
           }
 
-          // Tự bù chữ ký Kế toán từ mẫu nếu thiếu (không bao giờ tự ký thay Giám đốc)
+          // Tự bù chữ ký Kế toán từ mẫu nếu thiếu
           if (!(s as any).sign_lap && tmpl?.lap?.img) {
             const updates: any = { sign_lap: { name: tmpl.lap.name || 'Kế toán viên', img: tmpl.lap.img, at: new Date().toISOString() } };
             await this.repo.updatePayslip((s as any).item_id, updates);
             Object.assign(s, updates);
+          }
+
+          // Kế toán gửi = tự duyệt: gắn chữ ký mẫu Giám đốc nếu chưa có.
+          // Không có ảnh mẫu vẫn gắn chữ ký tên để không chặn luồng phát hành.
+          if (!(s as any).sign_giamdoc) {
+            const gdTmpl = tmpl?.giamdoc || tmpl?.quanly;
+            const updates: any = {
+              sign_giamdoc: {
+                name: gdTmpl?.name || 'Giám đốc',
+                ...(gdTmpl?.img ? { img: gdTmpl.img } : {}),
+                at: new Date().toISOString(),
+                by: 'AUTO_FINANCE_PUBLISH',
+              },
+            };
+            await this.repo.updatePayslip((s as any).item_id, updates);
+            Object.assign(s, updates);
+            autoDirectorSigned += 1;
           }
 
           if (!(s as any).sign_giamdoc || !(s as any).sign_lap) {
@@ -2251,7 +2319,7 @@ export class PayrollService {
         // đã bền ở bộ nhớ + snapshot đĩa và tự đẩy tab PHIEU_LUONG/KY_LUONG nền.
         // Await 4-5 tab ở đây từng làm nút Ký quá 45s -> client báo "máy chủ xử lý lâu".
         this.scheduleFinanceToSheetsSync(1_500);
-        return { published, skipped };
+        return { published, skipped, auto_director_signed: autoDirectorSigned };
       },
     });
     if (this.notificationsService && publishAllEmpIds.length > 0) {

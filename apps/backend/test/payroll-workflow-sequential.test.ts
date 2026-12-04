@@ -28,7 +28,11 @@ const runDraft = {
   updated_at: '2026-10-31T00:00:00.000Z',
 };
 
-const CUR_MONTH = '2026-11';
+// Kỳ hiện tại tính theo giờ VN để test không "hết hạn" khi sang tháng mới.
+const CUR_MONTH = (() => {
+  const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  return `${vn.getUTCFullYear()}-${String(vn.getUTCMonth() + 1).padStart(2, '0')}`;
+})();
 
 test('workflow: bước 1-2 chỉ xong khi kế toán xác nhận (không tự xong khi có ca), bước 6 mở khi đã phát hành phiếu', async () => {
   const svc = makeService({

@@ -148,3 +148,22 @@ export function verifyPrivilegedRole(
   }
   return { ok: true, role };
 }
+
+/**
+ * Duyệt phiếu từ Telegram: người dùng chỉ nhập PIN, không chọn trước chức vụ.
+ * Thử lần lượt PIN của 4 chức vụ và trả về chức vụ khớp (PIN riêng của từng
+ * chức vụ đang là duy nhất nên xác định đúng người duyệt).
+ */
+export function verifyAnyPrivilegedPin(
+  accessCode: string,
+): { ok: boolean; role?: PrivilegedRole; reason?: string } {
+  const pin = String(accessCode || '').trim();
+  if (!pin) return { ok: false, reason: 'MISSING_ACCESS_CODE' };
+  for (const option of ROLE_OPTIONS) {
+    const expected = getPrivilegedAccessCode(option.role);
+    if (expected && pin === expected) {
+      return { ok: true, role: option.role };
+    }
+  }
+  return { ok: false, reason: 'INVALID_ACCESS_CODE' };
+}

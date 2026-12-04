@@ -133,6 +133,21 @@ Trong nhóm này bot hoạt động khác nhóm hỗ trợ thường:
 - Có thể đổi PIN bằng `SUPPORT_ACCESS_CODE_ADMIN`, `SUPPORT_ACCESS_CODE_HR`, `SUPPORT_ACCESS_CODE_FINANCE`, `SUPPORT_ACCESS_CODE_DIRECTOR`.
 - Nhân viên thường bấm "nhân viên" hoặc gửi nội dung khi chưa xác minh sẽ bị từ chối và được hướng dẫn sang nhóm hỗ trợ chung.
 
+#### Duyệt phiếu bù công ngay trong nhóm
+
+- Khi nhân viên gửi phiếu **bù công / quên check-in / quên check-out / lỗi GPS**, bot gửi vào nhóm Nội bộ một thẻ đầy đủ trường: nhân viên, mã NV, chi nhánh, ngày sự cố, ca làm, số phút đề nghị, điểm trừ, lý do, mã phiếu, thời gian tạo.
+- Nếu phiếu có **ảnh bằng chứng**, bot gửi kèm ảnh (đọc từ dữ liệu inline, đĩa hoặc Google Drive).
+- Admin / HR / Kế toán / Giám đốc bấm **✅ Duyệt** hoặc **❌ Từ chối**, sau đó nhập **PIN của chức vụ**. Bot tự nhận đúng chức vụ theo PIN, không cần chọn trước.
+- Bot xóa ngay tin nhắn chứa PIN, thay thẻ phiếu bằng thẻ kết quả (bỏ nút) và phát realtime để cổng nhân viên/bảng công cập nhật ngay.
+- Sai PIN 3 lần: bot khóa phiên duyệt, phiếu vẫn ở trạng thái chờ và có thể bấm lại nút trên thẻ.
+- Nếu chưa cấu hình `SUPPORT_INTERNAL_GROUP_IDS`, bot dùng nhóm mặc định `-1005636670982`.
+
+#### Phiếu lương tự duyệt khi Kế toán gửi
+
+- Khi Kế toán bấm **Kế toán ký lập** (hoặc phát hành phiếu còn thiếu chữ ký Giám đốc), hệ thống tự gắn **chữ ký mẫu Giám đốc** — không cần Giám đốc thao tác hay nhập PIN.
+- Bot gửi một thẻ tóm tắt kỳ lương (số phiếu, số phiếu tự ký, tổng thực lãnh) vào nhóm Nội bộ. Nhiều lần ký/phát hành liên tiếp được gộp trong 4 giây để không spam.
+- Cấu hình chữ ký mẫu tại **Cổng Kế toán → Chữ ký mẫu** (mục Giám đốc). Nếu chưa có ảnh mẫu, hệ thống vẫn gắn chữ ký tên để không chặn luồng phát hành.
+
 ### Kênh thông báo vận hành nhân sự (realtime)
 
 Nhóm `-1005948491887` là **nhóm nhận tin**, không phải nhóm hỗ trợ sự cố. Bot tự gửi thông báo realtime khi hệ thống phát sinh:

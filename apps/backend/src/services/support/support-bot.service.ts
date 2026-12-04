@@ -28,6 +28,7 @@ import {
   normalizePhoneDigits,
   roleFromLabel,
   roleLabel,
+  verifyAnyPrivilegedPin,
   verifyEmployeeIdentity,
   verifyPrivilegedRole,
 } from './identity.service.js';
@@ -37,6 +38,7 @@ import {
   deleteWebhook,
   downloadTelegramFile,
   editMessageReplyMarkup,
+  editMessageText,
   escapeHtml,
   getFile,
   getMe,
@@ -44,6 +46,7 @@ import {
   sendChatAction,
   sendMessage,
   sendPhoto,
+  sendPhotoBuffer,
   setMyCommands,
   setMyDescription,
   setMyShortDescription,
@@ -82,6 +85,17 @@ import {
   uiSteps,
   uiTip,
 } from './support-ui.js';
+import { readAdjustmentPhotoDisk } from '../photo-disk.store.js';
+import {
+  buildAdjustmentKeyboard,
+  formatAdjustmentCard,
+  formatAdjustmentPinPrompt,
+  formatAdjustmentResultCard,
+  formatPayrollAutoApproveCard,
+  type AdjustmentLike,
+  type EmployeeLike,
+  type PayrollAutoApproveSummary,
+} from './adjustment-notify.js';
 
 const MAX_PHOTOS_PER_TICKET = 6;
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -95,6 +109,19 @@ interface SupportBotDeps {
   };
   getIo?: () => any;
   attachmentDir?: string;
+  /** Dịch vụ chấm công để duyệt phiếu điều chỉnh trực tiếp từ Telegram. */
+  attendanceService?: {
+    listAdjustments: (branchId?: string, employeeId?: string) => Promise<any[]>;
+    reviewAdjustment: (
+      adjId: string,
+      status: 'APPROVED' | 'REJECTED',
+      approverId: string,
+      minutesApproved?: number,
+      note?: string,
+      approverRole?: string,
+    ) => Promise<any>;
+    enrichAdjustmentsWithShift?: (list: any[]) => Promise<any[]>;
+  };
 }
 
 interface IdentityInfo {
@@ -175,9 +202,15 @@ function getSupportGroupIds(): string[] {
 /**
  * Nhóm Nội bộ: chỉ Admin/HR/Kế toán/Giám đốc, bắt buộc xác minh chức vụ + PIN.
  * Nhân viên thường không được phép báo lỗi trong các nhóm này.
+ *
+ * Mặc định dùng nhóm vận hành nội bộ của công ty để phiếu bù công / phiếu lương
+ * vẫn được thông báo ngay cả khi quên cấu hình env trên VPS.
  */
-function getInternalGroupIds(): string[] {
-  return splitIds(process.env.SUPPORT_INTERNAL_GROUP_IDS);
+const DEFAULT_INTERNAL_GROUP_ID = '-1005636670982';
+
+export function getInternalGroupIds(): string[] {
+  const configured = splitIds(process.env.SUPPORT_INTERNAL_GROUP_IDS);
+  return configured.length ? configured : [DEFAULT_INTERNAL_GROUP_ID];
 }
 
 function isInternalGroup(chatId: string): boolean {
@@ -347,15 +380,19 @@ export class SupportBotService {
   private employeesService: SupportBotDeps['employeesService'];
   private getIo?: () => any;
   private attachmentDir: string;
+  private attendanceService?: SupportBotDeps['attendanceService'];
   private employeesCache: { at: number; rows: any[] } | null = null;
   private telegramMeCache: { at: number; result: { ok: boolean; result?: any; description?: string } } | null = null;
   private chatQueues = new Map<string, Promise<void>>();
   private initPromise: Promise<void> | null = null;
+  /** Gộp các lần ký/phát hành liên tiếp thành 1 thẻ lương duy nhất. */
+  private payrollNotifyPending = new Map<string, { summary: PayrollAutoApproveSummary; timer: NodeJS.Timeout }>();
 
   constructor(deps: SupportBotDeps) {
     this.adapter = deps.adapter;
     this.employeesService = deps.employeesService;
     this.getIo = deps.getIo;
+    this.attendanceService = deps.attendanceService;
     this.attachmentDir = deps.attachmentDir
       || String(process.env.SUPPORT_ATTACHMENT_DIR || '').trim()
       || path.resolve(process.cwd(), 'data', 'support-attachments');
@@ -956,6 +993,16 @@ export class SupportBotService {
       return;
     }
 
+    if (session.state === 'AWAIT_ADJUSTMENT_PIN') {
+      await this.handleAdjustmentPin(session, chatId, text, messageId);
+      return;
+    }
+
+    if (session.state === 'AWAIT_ADJUSTMENT_REJECT_REASON') {
+      await this.handleAdjustmentRejectReason(session, chatId, text);
+      return;
+    }
+
     if (session.state === 'IDLE' || session.state === 'DONE') {
       const identity = this.identityOf(session);
       const internalGroup = isInternalGroup(chatId);
@@ -1276,6 +1323,11 @@ export class SupportBotService {
       return;
     }
 
+    if (data.startsWith('adj:')) {
+      await this.handleAdjustmentCallback(query, data);
+      return;
+    }
+
     if (data.startsWith('dec:')) {
       const [, action, ticketId] = data.split(':');
       if (!ticketId) {
@@ -1347,6 +1399,430 @@ export class SupportBotService {
     }
 
     await answerCallbackQuery(callbackId, '');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phiếu điều chỉnh công: thông báo nhóm Nội bộ + duyệt bằng PIN trên Telegram
+  // ---------------------------------------------------------------------------
+
+  /** Tra phiếu mới nhất theo ID + gắn thông tin ca để thẻ hiển thị đủ ngày/ca. */
+  private async getAdjustmentById(adjId: string): Promise<any | null> {
+    const id = String(adjId || '').trim();
+    const svc = this.attendanceService;
+    if (!id || !svc) return null;
+    const all = await svc.listAdjustments().catch(() => [] as any[]);
+    const found = (all || []).find((a: any) => String(a?.adjustment_id || '') === id) || null;
+    if (!found) return null;
+    return this.enrichAdjustment(found);
+  }
+
+  private async enrichAdjustment(adj: any): Promise<any> {
+    const svc = this.attendanceService;
+    if (!adj || !svc?.enrichAdjustmentsWithShift) return adj;
+    try {
+      const [enriched] = await svc.enrichAdjustmentsWithShift([adj]);
+      return enriched || adj;
+    } catch {
+      return adj;
+    }
+  }
+
+  /** Lấy hồ sơ nhân viên + tên chi nhánh để thẻ phiếu hiển thị đủ, dễ đọc. */
+  private async resolveAdjustmentEmployee(adj: any): Promise<any | null> {
+    const employeeId = String(adj?.employee_id || '');
+    if (!employeeId) return null;
+    const emp: any = await this.employeesService.getEmployee(employeeId).catch(() => null);
+    if (!emp) return null;
+    if (emp.branch_name) return emp;
+    const branchId = String(adj?.branch_id || emp.default_branch_id || emp.branch_id || '');
+    if (!branchId) return emp;
+    try {
+      const branchRows = await Promise.resolve(this.adapter?.getBranches?.()).catch(() => []);
+      const branches: any[] = Array.isArray(branchRows) ? branchRows : [];
+      const found = (branches || []).find((b: any) =>
+        String(b?.id || b?.branch_id || '') === branchId
+      );
+      if (found) {
+        return {
+          ...emp,
+          branch_name: String(found.name || found.branch_name || found.title || branchId),
+        };
+      }
+    } catch { /* danh mục chi nhánh lỗi: vẫn hiện mã */ }
+    return emp;
+  }
+
+  /** Đọc ảnh bằng chứng: inline -> đĩa -> Drive (cùng thứ tự với route web). */
+  private async readAdjustmentPhoto(adj: AdjustmentLike | null): Promise<{ buffer: Buffer; mimeType: string } | null> {
+    if (!adj) return null;
+    const inline = String((adj as any)?.evidence_photo || '');
+    if (inline.startsWith('data:image/')) {
+      const match = inline.match(/^data:(image\/[\w+.-]+);base64,(.*)$/s);
+      if (match) {
+        const buffer = Buffer.from(match[2], 'base64');
+        if (buffer.length) return { buffer, mimeType: match[1] };
+      }
+    }
+    const disk = readAdjustmentPhotoDisk(String(adj?.adjustment_id || ''));
+    if (disk) return disk;
+    const driveId = String(adj?.evidence_drive_id || '');
+    if (driveId && !driveId.startsWith('DRV_') && !driveId.startsWith('INLINE_')) {
+      const syncService = (this.adapter as any)?.syncService;
+      const driveService = (this.adapter as any)?.drive;
+      try {
+        if (syncService?.downloadDriveFile) return await syncService.downloadDriveFile(driveId);
+        if (driveService?.downloadFile) return await driveService.downloadFile(driveId);
+      } catch { /* không có ảnh cũng không chặn thẻ phiếu */ }
+    }
+    return null;
+  }
+
+  private async sendAdjustmentPhotoBuffer(
+    chatId: string,
+    adj: AdjustmentLike,
+    photo: { buffer: Buffer; mimeType: string },
+  ): Promise<void> {
+    try {
+      if (!photo?.buffer?.length) return;
+      await sendPhotoBuffer(
+        chatId,
+        photo.buffer,
+        `adjustment_${String(adj?.adjustment_id || 'photo')}.jpg`,
+        `📸 <b>Ảnh bằng chứng</b> · <code>${escapeHtml(adj?.adjustment_id || '')}</code>`,
+        photo.mimeType,
+      );
+    } catch { /* ảnh lỗi không chặn thẻ chính */ }
+  }
+
+  /** Gửi thẻ phiếu đầy đủ trường + nút duyệt/từ chối (+ ảnh nếu có). */
+  private async sendAdjustmentCard(
+    chatId: string,
+    adj: AdjustmentLike,
+    employee?: EmployeeLike | null,
+    options: { withButtons?: boolean; withPhoto?: boolean } = {},
+  ) {
+    // Đọc ảnh trước khi dựng thẻ để trường "Bằng chứng" phản ánh đúng thực tế
+    // (ảnh có thể chỉ còn trên đĩa/Drive với mã DRV_LOCAL_*).
+    const photo = options.withPhoto === false ? null : await this.readAdjustmentPhoto(adj);
+    const cardAdj: AdjustmentLike = { ...adj, has_photo: Boolean(photo?.buffer?.length) };
+    const text = formatAdjustmentCard(cardAdj, employee);
+    const sent = await sendMessage(chatId, text, {
+      ...(options.withButtons === false ? {} : { replyMarkup: buildAdjustmentKeyboard(String(adj?.adjustment_id || '')) }),
+    });
+    if (photo) await this.sendAdjustmentPhotoBuffer(chatId, adj, photo);
+    return sent;
+  }
+
+  /**
+   * Hook sau khi tạo phiếu: đẩy thẻ đầy đủ lên mọi nhóm Nội bộ để Admin/HR/
+   * Kế toán/Giám đốc duyệt ngay bằng PIN.
+   */
+  async notifyAdjustmentCreated(adjustment: any, employee?: any): Promise<void> {
+    if (!isTelegramConfigured()) return;
+    if (String(adjustment?.status || 'PENDING').toUpperCase() !== 'PENDING') return;
+    const groups = getInternalGroupIds();
+    if (!groups.length) return;
+    const adj = await this.enrichAdjustment(adjustment);
+    const emp = employee || await this.resolveAdjustmentEmployee(adj);
+    await Promise.allSettled(
+      groups.map(chatId => this.sendAdjustmentCard(chatId, adj, emp, { withButtons: true, withPhoto: true })),
+    );
+  }
+
+  /**
+   * Hook sau khi Kế toán gửi/phát hành phiếu lương: báo nhóm Nội bộ 1 thẻ
+   * tóm tắt theo kỳ (gộp các lần ký liên tiếp trong 4 giây, không spam).
+   */
+  async notifyPayrollAutoApproved(summary: PayrollAutoApproveSummary): Promise<void> {
+    if (!isTelegramConfigured()) return;
+    const period = String(summary?.period || '').slice(0, 7);
+    if (!period) return;
+    const groups = getInternalGroupIds();
+    if (!groups.length) return;
+    // Kế toán "ký lập hàng loạt" gọi từng phiếu một → gộp các lần liên tiếp
+    // trong 4 giây thành 1 thẻ duy nhất (số phiếu/tổng tiền chính xác, không spam).
+    const existing = this.payrollNotifyPending.get(period);
+    const merged: PayrollAutoApproveSummary = existing
+      ? {
+        ...existing.summary,
+        slipCount: (Number(existing.summary.slipCount) || 0) + (Number(summary.slipCount) || 0),
+        autoApproved: (Number(existing.summary.autoApproved) || 0) + (Number(summary.autoApproved) || 0),
+        totalNet: (Number(existing.summary.totalNet) || 0) + (Number(summary.totalNet) || 0),
+        actorName: summary.actorName || existing.summary.actorName,
+        branchScope: existing.summary.branchScope || summary.branchScope,
+      }
+      : { ...summary, period };
+    if (existing) clearTimeout(existing.timer);
+    const timer = setTimeout(() => {
+      this.payrollNotifyPending.delete(period);
+      const text = formatPayrollAutoApproveCard(merged);
+      void Promise.allSettled(groups.map(chatId => sendMessage(chatId, text)));
+    }, 4_000);
+    // Không giữ tiến trình sống chỉ vì chờ gửi thông báo.
+    (timer as any).unref?.();
+    this.payrollNotifyPending.set(period, { summary: merged, timer });
+  }
+
+  private async handleAdjustmentCallback(query: any, data: string): Promise<void> {
+    const callbackId = String(query?.id || '');
+    const chatId = String(query?.message?.chat?.id || '');
+    const userId = String(query?.from?.id || '');
+    const fullName = String(query?.from?.first_name || query?.from?.last_name || '').trim();
+    const [, action, adjId] = data.split(':');
+    if (!chatId) return;
+    if (!isInternalGroup(chatId)) {
+      await answerCallbackQuery(callbackId, 'Chỉ nhóm Nội bộ mới duyệt được phiếu');
+      return;
+    }
+    if (!adjId) {
+      await answerCallbackQuery(callbackId, 'Thiếu mã phiếu');
+      return;
+    }
+
+    if (action === 'detail') {
+      await answerCallbackQuery(callbackId, 'Đang tải chi tiết');
+      const adj = await this.getAdjustmentById(adjId);
+      if (!adj) {
+        await sendMessage(chatId, [
+          uiHeader('🔎 <b>KHÔNG TÌM THẤY PHIẾU</b>', `<code>${escapeHtml(adjId)}</code>`),
+          '',
+          'Phiếu có thể đã bị xóa hoặc hết hiệu lực.',
+        ].join('\n'));
+        return;
+      }
+      const emp = await this.resolveAdjustmentEmployee(adj);
+      await this.sendAdjustmentCard(chatId, adj, emp, { withButtons: true, withPhoto: true });
+      return;
+    }
+
+    if (action !== 'approve' && action !== 'reject') {
+      await answerCallbackQuery(callbackId, 'Thao tác không hợp lệ');
+      return;
+    }
+
+    const adj = await this.getAdjustmentById(adjId);
+    if (!adj) {
+      await answerCallbackQuery(callbackId, 'Không tìm thấy phiếu');
+      await sendMessage(chatId, [
+        uiHeader('🔎 <b>KHÔNG TÌM THẤY PHIẾU</b>', `<code>${escapeHtml(adjId)}</code>`),
+        '',
+        'Phiếu có thể đã bị xóa hoặc hết hiệu lực.',
+      ].join('\n'));
+      return;
+    }
+    if (String(adj?.status || '').toUpperCase() !== 'PENDING') {
+      await answerCallbackQuery(callbackId, 'Phiếu này đã được xử lý');
+      await sendMessage(chatId, [
+        uiHeader('ℹ️ <b>PHIẾU ĐÃ XỬ LÝ</b>', `<code>${escapeHtml(adjId)}</code>`),
+        '',
+        uiCard([`Trạng thái hiện tại · <b>${escapeHtml(String(adj?.status || ''))}</b>`]),
+      ].join('\n'));
+      return;
+    }
+
+    await answerCallbackQuery(callbackId, 'Nhập PIN để xác nhận');
+    const sessionKey = this.callbackSessionKey(query);
+    const session = await this.loadSession(sessionKey);
+    session.data.target_chat_id = chatId;
+    session.data.chat_type = String(query?.message?.chat?.type || 'supergroup');
+    session.data.telegram_user_id = userId || session.data.telegram_user_id || '';
+    session.data.sender_name = fullName || session.data.sender_name || '';
+    session.data.adjustment_action = action === 'approve' ? 'APPROVED' : 'REJECTED';
+    session.data.adjustment_id = adjId;
+    session.data.adjustment_card_chat_id = chatId;
+    session.data.adjustment_card_message_id = Number(query?.message?.message_id || 0);
+    session.data.adjustment_requester = fullName || 'Nội bộ';
+    session.data.adjustment_pin_attempts = 0;
+    session.data.adjustment_pin_attempt_message_ids = [];
+    session.state = 'AWAIT_ADJUSTMENT_PIN';
+    await this.save(session);
+    await this.askAdjustmentPin(
+      session,
+      chatId,
+      adj,
+      action === 'approve' ? 'APPROVED' : 'REJECTED',
+      fullName || 'Nội bộ',
+    );
+  }
+
+  private async askAdjustmentPin(
+    session: SupportSession,
+    chatId: string,
+    adj: AdjustmentLike,
+    action: 'APPROVED' | 'REJECTED',
+    requestedBy: string,
+  ): Promise<void> {
+    const prompt = await sendMessage(chatId, formatAdjustmentPinPrompt(adj, action, requestedBy), {
+      replyMarkup: { inline_keyboard: [[uiButton('✖️ Hủy', 'flow:cancel')]] },
+    });
+    const promptId = Number(prompt?.result?.message_id || 0);
+    if (promptId) session.data.adjustment_pin_prompt_message_id = promptId;
+    await this.save(session);
+  }
+
+  private collectAdjustmentPinMessageIds(session: SupportSession): number[] {
+    const ids: number[] = [];
+    const promptId = Number(session.data.adjustment_pin_prompt_message_id || 0);
+    if (promptId > 0) ids.push(promptId);
+    const attempts = Array.isArray(session.data.adjustment_pin_attempt_message_ids)
+      ? session.data.adjustment_pin_attempt_message_ids
+      : [];
+    for (const id of attempts) {
+      const numeric = Number(id);
+      if (numeric > 0) ids.push(numeric);
+    }
+    return ids;
+  }
+
+  private async handleAdjustmentPin(
+    session: SupportSession,
+    chatId: string,
+    text: string,
+    messageId = 0,
+  ): Promise<void> {
+    const result = verifyAnyPrivilegedPin(text);
+    if (!result.ok || !result.role) {
+      if (messageId) await this.deleteMessages(chatId, [messageId]);
+      const attempts = Number(session.data.adjustment_pin_attempts || 0) + 1;
+      session.data.adjustment_pin_attempts = attempts;
+      if (attempts >= 3) {
+        await this.deleteMessages(chatId, this.collectAdjustmentPinMessageIds(session));
+        await deleteSession(session.chat_id);
+        await sendMessage(chatId, [
+          uiHeader('🔒 <b>TẠM KHÓA DUYỆT PHIẾU</b>', 'Sai PIN 3 lần'),
+          '',
+          uiCard([
+            'Phiếu vẫn ở trạng thái <b>chờ duyệt</b>.',
+            'Bấm lại nút trên thẻ phiếu để thử lại.',
+          ]),
+        ].join('\n'));
+        return;
+      }
+      const warning = await sendMessage(chatId, [
+        uiHeader('⚠️ <b>PIN CHƯA ĐÚNG</b>', 'Xác nhận duyệt phiếu'),
+        '',
+        uiTip(`Còn ${3 - attempts} lần thử.`),
+      ].join('\n'));
+      const warningId = Number(warning?.result?.message_id || 0);
+      const ids = Array.isArray(session.data.adjustment_pin_attempt_message_ids)
+        ? session.data.adjustment_pin_attempt_message_ids
+        : [];
+      if (warningId) ids.push(warningId);
+      session.data.adjustment_pin_attempt_message_ids = ids;
+      await this.save(session);
+      return;
+    }
+
+    // Đúng PIN: xóa PIN vừa nhập + tin hướng dẫn + cảnh báo sai ngay lập tức.
+    const pinIds = this.collectAdjustmentPinMessageIds(session);
+    if (messageId) pinIds.push(messageId);
+    await this.deleteMessages(chatId, pinIds);
+    session.data.adjustment_pin_prompt_message_id = 0;
+    session.data.adjustment_pin_attempt_message_ids = [];
+    session.data.adjustment_role = result.role;
+
+    if (String(session.data.adjustment_action || '') === 'REJECTED') {
+      session.state = 'AWAIT_ADJUSTMENT_REJECT_REASON';
+      await this.save(session);
+      await sendMessage(chatId, [
+        uiHeader('📝 <b>LÝ DO TỪ CHỐI</b>', `Phiếu · <code>${escapeHtml(String(session.data.adjustment_id || ''))}</code>`),
+        '',
+        uiCard([
+          uiChip('ok', `PIN hợp lệ · ${roleLabel(result.role)}`),
+          'Lý do sẽ được gửi tới nhân viên.',
+        ]),
+        '',
+        'Nhập <b>lý do từ chối</b> vào chat.',
+      ].join('\n'));
+      return;
+    }
+
+    await this.completeAdjustmentReview(session, chatId, 'APPROVED', '');
+  }
+
+  private async handleAdjustmentRejectReason(
+    session: SupportSession,
+    chatId: string,
+    text: string,
+  ): Promise<void> {
+    const note = String(text || '').trim();
+    if (!note) {
+      await sendMessage(chatId, 'Bạn nhập <b>lý do từ chối</b> giúp mình.');
+      return;
+    }
+    await this.completeAdjustmentReview(session, chatId, 'REJECTED', note.slice(0, 500));
+  }
+
+  /** Gọi nghiệp vụ duyệt thật + cập nhật lại thẻ phiếu (bỏ nút) + realtime. */
+  private async completeAdjustmentReview(
+    session: SupportSession,
+    chatId: string,
+    status: 'APPROVED' | 'REJECTED',
+    note: string,
+  ): Promise<void> {
+    const adjId = String(session.data.adjustment_id || '');
+    const role = String(session.data.adjustment_role || '');
+    const userId = String(session.data.telegram_user_id || '');
+    const name = String(session.data.sender_name || roleLabel(role) || 'Người duyệt');
+    const svc = this.attendanceService;
+    if (!svc || !adjId) {
+      await sendMessage(chatId, [
+        uiHeader('❌ <b>KHÔNG XỬ LÝ ĐƯỢC PHIẾU</b>'),
+        '',
+        uiCard(['Máy chủ chưa sẵn sàng duyệt phiếu. Thử lại sau hoặc duyệt trên web.']),
+      ].join('\n'));
+      session.state = 'IDLE';
+      await this.save(session);
+      return;
+    }
+    try {
+      const out: any = await svc.reviewAdjustment(
+        adjId,
+        status,
+        `TG_${userId || 'UNKNOWN'}`,
+        undefined,
+        note
+          ? `${note} · Duyệt qua Telegram bởi ${name}`
+          : `Duyệt qua Telegram bởi ${name}`,
+        role,
+      );
+      const updated: any = out?.result ?? out;
+      this.emitUpdate('adjustments', { action: 'review', id: adjId, status });
+      const adj: any = updated?.adjustment_id
+        ? updated
+        : ((await this.getAdjustmentById(adjId)) || {});
+      const text = formatAdjustmentResultCard(adj, status, roleLabel(role), name, note);
+      const cardChatId = String(session.data.adjustment_card_chat_id || chatId);
+      const cardMessageId = Number(session.data.adjustment_card_message_id || 0);
+      if (cardMessageId) {
+        const edited = await editMessageText(cardChatId, cardMessageId, text);
+        if (!edited.ok) await sendMessage(chatId, text);
+      } else {
+        await sendMessage(chatId, text);
+      }
+    } catch (err: any) {
+      await sendMessage(chatId, [
+        uiHeader('❌ <b>KHÔNG XỬ LÝ ĐƯỢC PHIẾU</b>', `<code>${escapeHtml(adjId)}</code>`),
+        '',
+        uiCard([escapeHtml(err?.message || String(err))]),
+      ].join('\n'));
+    } finally {
+      session.state = 'IDLE';
+      for (const key of [
+        'adjustment_action',
+        'adjustment_id',
+        'adjustment_card_chat_id',
+        'adjustment_card_message_id',
+        'adjustment_role',
+        'adjustment_requester',
+        'adjustment_pin_attempts',
+        'adjustment_pin_prompt_message_id',
+        'adjustment_pin_attempt_message_ids',
+      ]) {
+        delete session.data[key];
+      }
+      await this.save(session);
+    }
   }
 
   private async handleEmployeePhone(session: SupportSession, chatId: string, text: string): Promise<void> {

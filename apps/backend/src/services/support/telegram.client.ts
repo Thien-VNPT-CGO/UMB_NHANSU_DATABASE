@@ -85,6 +85,39 @@ async function callTelegram(method: string, payload: Record<string, unknown> = {
   }
 }
 
+/**
+ * Gửi multipart/form-data (dùng cho sendPhoto với file nhị phân tải từ đĩa/Drive).
+ * Không set Content-Type thủ công để fetch tự thêm boundary đúng chuẩn.
+ */
+async function callTelegramMultipart(method: string, form: FormData): Promise<TelegramSendResult> {
+  const token = getTelegramBotToken();
+  if (!token) {
+    return { ok: false, description: 'TELEGRAM_BOT_TOKEN chưa được cấu hình' };
+  }
+  const url = `https://api.telegram.org/bot${token}/${method}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      body: form,
+      signal: controller.signal,
+    });
+    const data: any = await response.json().catch(() => ({}));
+    if (!response.ok || data?.ok === false) {
+      return {
+        ok: false,
+        description: String(data?.description || `HTTP ${response.status}`),
+      };
+    }
+    return { ok: true, result: data?.result };
+  } catch (err: any) {
+    return { ok: false, description: String(err?.message || err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function getMe(): Promise<TelegramSendResult> {
   return callTelegram('getMe', {});
 }
@@ -124,6 +157,32 @@ export async function sendPhoto(
     ...(caption ? { caption: splitTelegramText(caption, 1000)[0], parse_mode: 'HTML' } : {}),
   });
   if (!result.ok) console.warn('[support-telegram] sendPhoto failed:', result.description);
+  return result;
+}
+
+/**
+ * Gửi ảnh từ buffer (ảnh bằng chứng đọc từ đĩa hoặc Drive).
+ * Dùng multipart vì Telegram không nhận file nhị phân qua JSON.
+ */
+export async function sendPhotoBuffer(
+  chatId: string | number,
+  photo: Buffer,
+  filename = 'photo.jpg',
+  caption = '',
+  mimeType = 'image/jpeg',
+): Promise<TelegramSendResult> {
+  if (!photo?.length) {
+    return { ok: false, description: 'Ảnh rỗng' };
+  }
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  form.append('photo', new Blob([new Uint8Array(photo)], { type: mimeType || 'image/jpeg' }), filename);
+  if (caption) {
+    form.append('caption', splitTelegramText(caption, 1000)[0]);
+    form.append('parse_mode', 'HTML');
+  }
+  const result = await callTelegramMultipart('sendPhoto', form);
+  if (!result.ok) console.warn('[support-telegram] sendPhotoBuffer failed:', result.description);
   return result;
 }
 

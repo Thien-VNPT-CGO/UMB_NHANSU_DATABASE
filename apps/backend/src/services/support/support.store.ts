@@ -27,7 +27,11 @@ export type SupportState =
   | 'AWAIT_DESCRIPTION'
   | 'IN_CONVERSATION'
   | 'DONE'
-  | 'AWAIT_REJECT_REASON';
+  | 'AWAIT_REJECT_REASON'
+  /** Duyệt phiếu điều chỉnh công từ Telegram: chờ nhập PIN. */
+  | 'AWAIT_ADJUSTMENT_PIN'
+  /** Từ chối phiếu điều chỉnh công: đã xác minh PIN, chờ nhập lý do. */
+  | 'AWAIT_ADJUSTMENT_REJECT_REASON';
 
 export interface SupportAttachment {
   file_id: string;

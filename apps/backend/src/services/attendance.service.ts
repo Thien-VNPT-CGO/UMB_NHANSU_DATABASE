@@ -1855,10 +1855,11 @@ export class AttendanceService {
         const kind = AttendanceService.adjustmentKindOf((fresh as any)?.reason);
         const isBuCongNgay = kind === 'BU_CONG_NGAY';
         // Phiếu "Bù công cả ngày" do GIÁM ĐỐC/HR (hoặc ADMIN) duyệt — HR được
-        // duyệt luôn khi Giám đốc bận, không phải chờ chuyển cấp.
+        // duyệt luôn khi Giám đốc bận, không phải chờ chuyển cấp. Kế toán (FINANCE)
+        // cũng được duyệt khi xử lý qua nhóm Nội bộ/Telegram.
         if (isBuCongNgay && status === 'APPROVED'
-          && !['DIRECTOR', 'ADMIN', 'HR'].includes(String(approverRole || '').toUpperCase())) {
-          throw new Error('APPROVER_FORBIDDEN: Phiếu bù công cả ngày do Giám đốc/HR duyệt, không phải cấp này!');
+          && !['DIRECTOR', 'ADMIN', 'HR', 'FINANCE'].includes(String(approverRole || '').toUpperCase())) {
+          throw new Error('APPROVER_FORBIDDEN: Phiếu bù công cả ngày do Giám đốc/HR/Kế toán duyệt, không phải cấp này!');
         }
         const createdMs = new Date((fresh as any).created_at).getTime();
         if (Number.isFinite(createdMs)) {

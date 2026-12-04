@@ -517,6 +517,8 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
   const supportBotService = createSupportBotService({
     adapter,
     employeesService,
+    // Duyệt phiếu điều chỉnh công trực tiếp trong nhóm Nội bộ bằng PIN.
+    attendanceService,
     // io được set sau khi createApp trả về (server.ts) -> lấy lazy.
     getIo: () => app.get('io'),
   });
@@ -6601,7 +6603,7 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       res.status(500).json({ error: err.message || 'PHOTO_DOWNLOAD_FAILED' });
     }
   };
-  app.get('/attendance/adjustments/:id/photo', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'HR', 'STORE']), serveAdjustmentPhoto);
+  app.get('/attendance/adjustments/:id/photo', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'HR', 'FINANCE', 'STORE']), serveAdjustmentPhoto);
   app.get('/me/attendance/adjustments/:id/photo', authMiddleware, serveAdjustmentPhoto);
 
   // Tải gói chứng cứ điểm danh theo ngày:
@@ -7460,9 +7462,10 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const result: any = queued?.result ?? queued;
       // Realtime 100%: HR/Store thấy phiếu + ảnh bằng chứng ngay, không đợi poll 15s.
       broadcastUpdate('adjustments', { action: 'created', id: result?.adjustment_id, employeeId });
+      // Tra hồ sơ nhân viên 1 lần, dùng cho cả kênh vận hành và nhóm Nội bộ.
+      const adjEmp = employeeId ? await employeesService.getEmployee(employeeId).catch(() => null) : null;
       // Kênh Telegram vận hành: báo phiếu quên check-in/out hoặc bổ sung công.
       try {
-        const adjEmp = employeeId ? await employeesService.getEmployee(employeeId).catch(() => null) : null;
         const reason = String(result?.reason || '');
         const kind = /QUEN_CHECKIN/i.test(reason) ? 'Quên check-in'
           : /QUEN_CHECKOUT/i.test(reason) ? 'Quên check-out'
@@ -7485,6 +7488,9 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
           dedupeKey: `adjustment:${result?.adjustment_id || `${employeeId}:${reason}`}`,
         });
       } catch { /* non-fatal */ }
+      // Nhóm Nội bộ: thẻ phiếu đầy đủ trường + ảnh + nút duyệt/từ chối (nhập PIN).
+      // Không await để phản hồi tạo phiếu không bị chậm vì Telegram/Drive.
+      void supportBotService.notifyAdjustmentCreated(result, adjEmp).catch(() => undefined);
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -7679,9 +7685,10 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     }
   });
 
-  // Duyệt phiếu bổ sung/quên điểm danh: CHỈ HR (ADMIN giám sát) — công chỉ được
-  // công nhận khi HR duyệt, không còn đường bù trực tiếp nào khác.
-  app.post('/attendance/adjustments/:id/approve', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'HR']), validate({ params: idParams, body: adjustmentApproveBody }), async (req: AuthenticatedRequest, res) => {
+  // Duyệt phiếu bổ sung/quên điểm danh: Admin / HR / Kế toán / Giám đốc.
+  // Công chỉ được công nhận khi một trong các chức vụ trên duyệt; không có
+  // đường bù trực tiếp nào khác. Duyệt qua Telegram bắt buộc nhập PIN.
+  app.post('/attendance/adjustments/:id/approve', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'HR', 'FINANCE']), validate({ params: idParams, body: adjustmentApproveBody }), async (req: AuthenticatedRequest, res) => {
     try {
       const { status, minutesApproved, note } = req.body;
       const result = await attendanceService.reviewAdjustment(
@@ -8176,6 +8183,19 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       }
       const updated = await payrollService.signSlip(req.params.id, role, name, img, req.user!.id);
       broadcastUpdate('payroll', { action: 'sign-slip', itemId: req.params.id, role });
+      // Kế toán ký lập = gửi Giám đốc duyệt → hệ thống đã tự duyệt, báo nhóm Nội bộ.
+      const slipResult: any = (updated as any)?.result ?? updated;
+      if (slipResult?._auto_director_signed) {
+        void supportBotService.notifyPayrollAutoApproved({
+          period: slipResult?.period,
+          runId: slipResult?.run_id,
+          slipCount: 1,
+          autoApproved: 1,
+          totalNet: Number(slipResult?.net_pay ?? slipResult?.thuc_lanh) || 0,
+          branchScope: slipResult?.branch_id || slipResult?.branch_scope,
+          actorName: req.user?.fullName || req.user?.role,
+        }).catch(() => undefined);
+      }
       res.json(withStage(updated));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -8188,6 +8208,19 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const { lapName, lapImg, qlName, qlImg } = req.body || {};
       const updated = await payrollService.applyBothSignatures(req.params.id, lapName, lapImg, qlName, qlImg, req.user!.id);
       broadcastUpdate('payroll', { action: 'sign-slip', itemId: req.params.id });
+      // "Kế toán ký lập" = gửi phiếu cho Giám đốc duyệt → tự duyệt + báo nhóm Nội bộ.
+      const slipResult: any = (updated as any)?.result ?? updated;
+      if (slipResult?._auto_director_signed) {
+        void supportBotService.notifyPayrollAutoApproved({
+          period: slipResult?.period,
+          runId: slipResult?.run_id,
+          slipCount: 1,
+          autoApproved: 1,
+          totalNet: Number(slipResult?.net_pay ?? slipResult?.thuc_lanh) || 0,
+          branchScope: slipResult?.branch_id || slipResult?.branch_scope,
+          actorName: req.user?.fullName || req.user?.role,
+        }).catch(() => undefined);
+      }
       res.json(withStage(updated));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -8579,7 +8612,21 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       await guardFinanceStep(req, slip0?.period, PUBLISH_STEPS, 'Phát hành phiếu lương');
       const { sign_lap, sign_quanly } = req.body || {};
       const updated = await payrollService.publishSlip(req.params.id, req.user!.id, { sign_lap, sign_quanly });
+      const slipResult: any = (updated as any)?.result ?? updated;
       broadcastUpdate('payroll', { action: 'publish-slip', itemId: req.params.id });
+      // Chỉ báo khi phát hành là lần TỰ DUYỆT (phiếu cũ chưa có chữ ký GĐ).
+      // Nếu Kế toán đã ký lập trước đó thì nhóm đã nhận thẻ ở bước gửi Giám đốc.
+      if (slipResult?._auto_director_signed) {
+        void supportBotService.notifyPayrollAutoApproved({
+          period: slipResult?.period,
+          runId: slipResult?.run_id,
+          slipCount: 1,
+          autoApproved: 1,
+          totalNet: Number(slipResult?.net_pay ?? slipResult?.thuc_lanh) || 0,
+          branchScope: slipResult?.branch_id || slipResult?.branch_scope,
+          actorName: req.user?.fullName || req.user?.role,
+        }).catch(() => undefined);
+      }
       res.json(withStage(updated));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -8603,7 +8650,25 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const det: any = await payrollService.getRunDetails(req.params.id).catch(() => null);
       await guardFinanceStep(req, det?.run?.period, PUBLISH_STEPS, 'Phát hành tất cả phiếu lương');
       const result = await payrollService.publishAllSlips(req.params.id, req.user!.id);
+      const payload: any = (result as any)?.result ?? result;
       broadcastUpdate('payroll', { action: 'publish-all-slips', runId: req.params.id });
+      const publishedIds = new Set<string>((payload?.published || []).map((x: any) => String(x)));
+      const runSlips: any[] = Array.isArray(det?.slips) ? det.slips : [];
+      const totalNet = runSlips
+        .filter((s: any) => publishedIds.has(String(s?.item_id || '')))
+        .reduce((sum: number, s: any) => sum + (Number(s?.net_pay ?? s?.thuc_lanh) || 0), 0);
+      // Chỉ báo khi lần phát hành này thực sự tự ký Giám đốc (phiếu cũ).
+      if ((payload?.auto_director_signed || 0) > 0) {
+        void supportBotService.notifyPayrollAutoApproved({
+          period: det?.run?.period || String(req.params.id).slice(0, 7),
+          runId: det?.run?.run_id || req.params.id,
+          slipCount: payload?.published?.length || 0,
+          autoApproved: payload?.auto_director_signed || 0,
+          totalNet,
+          branchScope: det?.run?.branch_scope,
+          actorName: req.user?.fullName || req.user?.role,
+        }).catch(() => undefined);
+      }
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
@@ -8615,7 +8680,25 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const det: any = await payrollService.getRunDetails(req.params.run).catch(() => null);
       await guardFinanceStep(req, det?.run?.period, PUBLISH_STEPS, 'Phát hành tất cả phiếu lương');
       const result = await payrollService.publishAllSlips(req.params.run, req.user!.id);
+      const payload: any = (result as any)?.result ?? result;
       broadcastUpdate('payroll', { action: 'publish-all-slips', runId: req.params.run });
+      const publishedIds = new Set<string>((payload?.published || []).map((x: any) => String(x)));
+      const runSlips: any[] = Array.isArray(det?.slips) ? det.slips : [];
+      const totalNet = runSlips
+        .filter((s: any) => publishedIds.has(String(s?.item_id || '')))
+        .reduce((sum: number, s: any) => sum + (Number(s?.net_pay ?? s?.thuc_lanh) || 0), 0);
+      // Chỉ báo khi lần phát hành này thực sự tự ký Giám đốc (phiếu cũ).
+      if ((payload?.auto_director_signed || 0) > 0) {
+        void supportBotService.notifyPayrollAutoApproved({
+          period: det?.run?.period || String(req.params.run).slice(0, 7),
+          runId: det?.run?.run_id || req.params.run,
+          slipCount: payload?.published?.length || 0,
+          autoApproved: payload?.auto_director_signed || 0,
+          totalNet,
+          branchScope: det?.run?.branch_scope,
+          actorName: req.user?.fullName || req.user?.role,
+        }).catch(() => undefined);
+      }
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
