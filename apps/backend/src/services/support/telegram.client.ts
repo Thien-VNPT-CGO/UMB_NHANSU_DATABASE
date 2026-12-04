@@ -104,7 +104,11 @@ export async function sendMessage(
       ...(options.disablePreview === false ? {} : { disable_web_page_preview: true }),
       ...(options.replyMarkup ? { reply_markup: options.replyMarkup } : {}),
     });
-    if (!last.ok) console.warn('[support-telegram] sendMessage failed:', last.description);
+    if (!last.ok) {
+      console.warn('[support-telegram] sendMessage failed:', last.description);
+    } else if (last.result?.message_id) {
+      console.log(`[support-telegram] sent chat=${chatId} message_id=${last.result.message_id}`);
+    }
   }
   return last;
 }

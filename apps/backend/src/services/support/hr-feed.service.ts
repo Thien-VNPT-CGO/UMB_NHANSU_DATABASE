@@ -84,30 +84,32 @@ export function formatVnDateTime(value?: Date | string): string {
   return `${dateOfMonth}/${month}/${year} ${time.slice(0, 5)}`;
 }
 
-/** Nội dung tin nhắn HTML gửi Telegram. */
+/** Nội dung tin nhắn HTML gửi Telegram (cùng ngôn ngữ thị giác với bot hỗ trợ). */
 export function buildHrFeedMessage(event: HrFeedEvent): string {
   const meta = CATEGORY_META[event.category] || CATEGORY_META.SYSTEM;
-  const lines: string[] = [
-    `${meta.icon} <b>${escapeHtml(event.title)}</b>`,
-    '━━━━━━━━━━━━━━━',
-  ];
+  const card: string[] = [];
 
   if (event.person?.name || event.person?.code) {
     const name = escapeHtml(event.person?.name || 'Nhân viên');
     const code = event.person?.code ? ` <i>(${escapeHtml(event.person.code)})</i>` : '';
-    lines.push(`👤 <b>${name}</b>${code}`);
+    card.push(`👤 <b>${name}</b>${code}`);
   }
 
   const branch = event.person?.branch || event.branch;
-  if (branch) lines.push(`🏬 ${escapeHtml(branch)}`);
+  if (branch) card.push(`🏬 ${escapeHtml(branch)}`);
 
   for (const line of event.lines || []) {
-    if (line) lines.push(escapeHtml(line));
+    if (line) card.push(escapeHtml(line));
   }
 
-  lines.push(`🕒 <i>${formatVnDateTime(event.occurredAt)}</i>`);
-  lines.push(`<i>${meta.label} · UBM HR</i>`);
-  return lines.join('\n');
+  return [
+    '🤖 <b>UBM HR</b> · <i>Thông báo vận hành</i>',
+    '',
+    `${meta.icon} <b>${escapeHtml(event.title)}</b>`,
+    card.length ? `<blockquote>${card.join('\n')}</blockquote>` : '',
+    '',
+    `🕒 <i>${formatVnDateTime(event.occurredAt)}</i> · ${meta.label}`,
+  ].filter(Boolean).join('\n');
 }
 
 type Sender = (chatId: string, text: string) => Promise<TelegramSendResult>;
@@ -122,6 +124,35 @@ const recentKeys = new Map<string, number>();
 let draining = false;
 let lastSentAt = 0;
 let sender: Sender = (chatId, text) => sendMessage(chatId, text, { parseMode: 'HTML' });
+
+interface HrFeedStats {
+  sent: number;
+  failed: number;
+  queued: number;
+  lastSentAt: number;
+  lastTitle: string;
+  lastError: string;
+  enabled: boolean;
+  chatId: string;
+}
+
+const stats = {
+  sent: 0,
+  failed: 0,
+  lastSentAt: 0,
+  lastTitle: '',
+  lastError: '',
+};
+
+/** Số liệu vận hành để Admin kiểm tra kênh còn sống hay không. */
+export function getHrFeedStats(): HrFeedStats {
+  return {
+    ...stats,
+    queued: queue.length,
+    enabled: isHrFeedEnabled(),
+    chatId: getHrFeedChatId(),
+  };
+}
 
 function dedupeKeyOf(event: HrFeedEvent): string {
   if (event.dedupeKey) return String(event.dedupeKey);
@@ -163,7 +194,15 @@ async function drain(): Promise<void> {
         description: String(err?.message || err),
       }));
       lastSentAt = Date.now();
-      if (!result.ok) {
+      if (result.ok) {
+        stats.sent += 1;
+        stats.lastSentAt = lastSentAt;
+        stats.lastTitle = item.event.title;
+        stats.lastError = '';
+        console.log(`[hr-feed] Đã gửi · ${item.event.category} · ${item.event.title}`);
+      } else {
+        stats.failed += 1;
+        stats.lastError = String(result.description || 'unknown').slice(0, 300);
         // Thử lại 1 lần cho lỗi mạng tạm thời; lỗi quyền/chat không tồn tại thì bỏ.
         const retryable = !/chat not found|not enough rights|bot was blocked|forbidden/i
           .test(String(result.description || ''));
@@ -398,5 +437,10 @@ export function __resetHrFeedForTests(customSender?: Sender): void {
   recentKeys.clear();
   draining = false;
   lastSentAt = 0;
+  stats.sent = 0;
+  stats.failed = 0;
+  stats.lastSentAt = 0;
+  stats.lastTitle = '';
+  stats.lastError = '';
   sender = customSender || ((chatId, text) => sendMessage(chatId, text, { parseMode: 'HTML' }));
 }

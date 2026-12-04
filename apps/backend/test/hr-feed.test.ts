@@ -4,6 +4,7 @@ import {
   buildHrFeedMessage,
   formatVnDateTime,
   getHrFeedChatId,
+  getHrFeedStats,
   isHrFeedEnabled,
 } from '../src/services/support/hr-feed.service.js';
 
@@ -57,13 +58,27 @@ test('buildHrFeedMessage: có tiêu đề, người liên quan, chi nhánh và e
     occurredAt: new Date('2026-12-04T08:05:00.000Z'),
   });
 
+  assert.ok(text.includes('🤖 <b>UBM HR</b>'));
   assert.ok(text.includes('🔁 <b>Yêu cầu đổi ca mới</b>'));
+  assert.ok(text.includes('<blockquote>'));
   assert.ok(text.includes('Nguyễn &lt;A&gt;'));
   assert.ok(text.includes('NV001'));
   assert.ok(text.includes('CN130'));
   assert.ok(text.includes('A &amp; B'));
   assert.ok(text.includes('04/12/2026 15:05'));
   assert.ok(!text.includes('<A>'));
+});
+
+test('getHrFeedStats: trả đủ số liệu vận hành cho Admin', () => {
+  const stats = getHrFeedStats();
+  assert.equal(typeof stats.sent, 'number');
+  assert.equal(typeof stats.failed, 'number');
+  assert.equal(typeof stats.queued, 'number');
+  assert.equal(typeof stats.lastSentAt, 'number');
+  assert.equal(typeof stats.lastTitle, 'string');
+  assert.equal(typeof stats.lastError, 'string');
+  assert.equal(typeof stats.enabled, 'boolean');
+  assert.equal(stats.chatId, getHrFeedChatId());
 });
 
 test('buildHrFeedMessage: không có người/chi nhánh vẫn hợp lệ', () => {

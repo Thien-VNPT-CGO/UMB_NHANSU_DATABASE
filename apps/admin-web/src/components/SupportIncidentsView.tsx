@@ -279,6 +279,20 @@ export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUs
         </div>
       )}
 
+      {config?.hrFeed?.chatId && (
+        <div style={{
+          display: 'flex', gap: 14, flexWrap: 'wrap', alignItems: 'center',
+          padding: '10px 14px', borderRadius: 10, fontSize: 12,
+          border: '1px solid var(--border)', backgroundColor: 'var(--surface, #F8FAFC)',
+        }}>
+          <span>📢 <b>Kênh thông báo HR</b> · <code>{config.hrFeed.chatId}</code></span>
+          <span>Đã gửi <b>{config.hrFeed.sent ?? 0}</b></span>
+          <span>Lỗi <b style={{ color: (config.hrFeed.failed ?? 0) > 0 ? '#DC2626' : undefined }}>{config.hrFeed.failed ?? 0}</b></span>
+          <span>Hàng đợi <b>{config.hrFeed.queued ?? 0}</b></span>
+          {config.hrFeed.lastTitle && <span>Gần nhất · {config.hrFeed.lastTitle}</span>}
+        </div>
+      )}
+
       {(!config?.telegram?.configured || !config?.ai?.configured) && (
         <div style={{ display: 'flex', gap: 10, padding: '12px 14px', borderRadius: 8, backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', fontSize: 13 }}>
           <ShieldAlert size={18} />

@@ -12,7 +12,13 @@ import { parseAiResponse } from '../src/services/support/ai.client.js';
 import { redactSecrets } from '../src/services/support/error-buffer.js';
 import { splitTelegramText } from '../src/services/support/telegram.client.js';
 import { collectSupportDiagnostics } from '../src/services/support/diagnostics.service.js';
-import { branchFromGroupTitle, buildWelcomeKeyboard, getEmployeeGroupIds, supportSessionKey } from '../src/services/support/support-bot.service.js';
+import {
+  branchFromGroupTitle,
+  buildWelcomeKeyboard,
+  getEmployeeGroupIds,
+  isHrFeedGroup,
+  supportSessionKey,
+} from '../src/services/support/support-bot.service.js';
 
 const EMPLOYEES = [
   {
@@ -211,4 +217,25 @@ test('buildWelcomeKeyboard: nhóm nhân viên chỉ có nút nhân viên theo ch
   const internalCallbacks = internal.inline_keyboard.flat().map((button: any) => button.callback_data);
   assert.ok(internalCallbacks.includes('id:privileged'));
   assert.ok(!internalCallbacks.includes('id:employee'));
+});
+
+test('buildWelcomeKeyboard: kênh thông báo chỉ có nút trạng thái, không mở phiên báo lỗi', () => {
+  const feed = buildWelcomeKeyboard({ feed: true });
+  const callbacks = feed.inline_keyboard.flat().map((button: any) => button.callback_data);
+  assert.deepEqual(callbacks, ['feed:status', 'help:main', 'id:chat']);
+  assert.ok(!callbacks.includes('id:employee'));
+  assert.ok(!callbacks.includes('id:privileged'));
+});
+
+test('isHrFeedGroup: nhận diện đúng chat ID kênh thông báo', () => {
+  const previous = process.env.SUPPORT_HR_FEED_CHAT_ID;
+  process.env.SUPPORT_HR_FEED_CHAT_ID = '-1005948491887';
+  try {
+    assert.equal(isHrFeedGroup('-1005948491887'), true);
+    assert.equal(isHrFeedGroup('-1000000000000'), false);
+    assert.equal(isHrFeedGroup(''), false);
+  } finally {
+    if (previous === undefined) delete process.env.SUPPORT_HR_FEED_CHAT_ID;
+    else process.env.SUPPORT_HR_FEED_CHAT_ID = previous;
+  }
 });

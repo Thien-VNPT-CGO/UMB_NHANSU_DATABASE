@@ -103,9 +103,7 @@ import { PayrollService, financeSheetsSyncState } from './services/payroll.servi
 import { NotificationsService } from './services/notifications.service.js';
 import { createSupportBotService, recordSupportError } from './services/support/index.js';
 import {
-  getHrFeedChatId,
   initHrFeed,
-  isHrFeedEnabled,
   notifyHrFeed,
   notifyHrFeedFromBroadcast,
   notifyHrFeedFromNotification,
@@ -10614,7 +10612,6 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       res.json({
         ...supportBotService.getConfigStatus(),
         telegramBot: { ok: me.ok, username: (me as any)?.result?.username || '' },
-        hrFeed: { enabled: isHrFeedEnabled(), chatId: getHrFeedChatId() },
         counts,
         total: tickets.length,
       });

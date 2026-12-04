@@ -158,6 +158,27 @@ Lưu ý:
 - Đặt `SUPPORT_HR_FEED_ENABLED=0` để tạm tắt kênh mà không cần xóa cấu hình.
 - Kiểm tra kết nối: `POST /api/support/hr-feed/test` (Admin/Giám đốc) hoặc xem `GET /api/support/status` mục `hrFeed`.
 
+Lệnh trong nhóm thông báo:
+
+| Lệnh | Tác dụng |
+| --- | --- |
+| `/start` | Mở lại thẻ giới thiệu kênh |
+| `/kenh` hoặc `/trangthai` | Xem trạng thái realtime: đã gửi, lỗi, hàng đợi, tin gần nhất |
+| `/help` | Hướng dẫn kênh thông báo |
+| `/id` | Lấy Chat ID nhóm & User ID |
+
+Bot **không trả lời tin nhắn thường** trong nhóm này để tránh nhiễu; chỉ phản hồi lệnh và khi được reply/mention.
+
+### Giao diện tin nhắn
+
+Toàn bộ bot dùng chung bộ dựng giao diện `services/support/support-ui.ts`:
+
+- Dòng thương hiệu `🤖 UBM SUPPORT · AI 24/7`.
+- Tiêu đề in hoa, mô tả trong khối `blockquote`.
+- Thanh tiến trình `▰▰▱ 2/3` cho các bước xác minh.
+- Nhãn trạng thái màu 🟢 🟡 🔴 🔵 và ghi chú 💡 cuối tin.
+- Nút bấm thống nhất: `👤 Nhân viên`, `🛡 Xác minh nội bộ`, `📨 Gửi Admin`, `🔄 Làm mới`, `🧪 Gửi tin thử`.
+
 ### Đăng ký webhook
 
 Sau khi deploy backend:

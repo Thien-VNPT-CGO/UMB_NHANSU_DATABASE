@@ -65,6 +65,23 @@ import {
   type SupportTicket,
 } from './support.store.js';
 import { recordSupportError } from './error-buffer.js';
+import {
+  getHrFeedChatId,
+  getHrFeedStats,
+  isHrFeedEnabled,
+  sendHrFeedTest,
+} from './hr-feed.service.js';
+import {
+  UI_DIVIDER,
+  uiBullets,
+  uiCard,
+  uiChip,
+  uiHeader,
+  uiNumbered,
+  uiSection,
+  uiSteps,
+  uiTip,
+} from './support-ui.js';
 
 const MAX_PHOTOS_PER_TICKET = 6;
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -193,10 +210,21 @@ function isGroupChat(chatType: string): boolean {
   return type === 'group' || type === 'supergroup';
 }
 
+/**
+ * Nhóm "Thông báo vận hành Nhân sự" — chỉ nhận tin hệ thống, nhưng vẫn phải
+ * được bot nhận diện để /start, /help, /id và nút trạng thái hoạt động.
+ */
+export function isHrFeedGroup(chatId: string): boolean {
+  const id = String(chatId || '').trim();
+  if (!id) return false;
+  return id === getHrFeedChatId();
+}
+
 function isAllowedSupportGroup(chatId: string): boolean {
   return getSupportGroupIds().includes(chatId)
     || getInternalGroupIds().includes(chatId)
-    || getAdminChatIds().includes(chatId);
+    || getAdminChatIds().includes(chatId)
+    || isHrFeedGroup(chatId);
 }
 
 function isBotAddressed(message: any): boolean {
@@ -209,35 +237,8 @@ function isBotAddressed(message: any): boolean {
   return entities.some((entity: any) => entity?.type === 'mention' || entity?.type === 'text_mention');
 }
 
-const UI_DIVIDER = '━━━━━━━━━━━━━━━';
-const UI_BRAND = '🤖 <b>UBM SUPPORT AI</b>';
-
-/** Khung tiêu đề thống nhất cho mọi màn hình. */
-function uiHeader(title: string, subtitle?: string): string {
-  return [
-    UI_BRAND,
-    ...(subtitle ? [`<i>${subtitle}</i>`] : []),
-    UI_DIVIDER,
-    '',
-    title,
-  ].join('\n');
-}
-
 function uiButton(text: string, callback_data: string) {
   return { text, callback_data };
-}
-
-/** Thanh tiến trình dạng chấm cho các bước xác minh / báo lỗi. */
-function uiSteps(current: number, total: number, label: string): string {
-  const safeTotal = Math.max(1, total);
-  const safeCurrent = Math.min(Math.max(0, current), safeTotal);
-  const dots = '●'.repeat(safeCurrent) + '○'.repeat(safeTotal - safeCurrent);
-  return `${dots} <b>Bước ${safeCurrent}/${safeTotal}</b> · ${label}`;
-}
-
-/** Dòng ghi chú nhỏ cuối thẻ. */
-function uiTip(text: string): string {
-  return `${UI_DIVIDER}\n<i>${text}</i>`;
 }
 
 /** Nhãn loại người báo gọn gàng. */
@@ -300,34 +301,43 @@ function getPublicWebhookUrl(): string {
   return base.endsWith('/api') ? `${base}/telegram/webhook` : `${base}/api/telegram/webhook`;
 }
 
-/** Bàn phím chào theo loại nhóm: nội bộ / nhân viên cửa hàng / đầy đủ. */
+/** Bàn phím chào theo loại nhóm: nội bộ / nhân viên / kênh thông báo / đầy đủ. */
 export function buildWelcomeKeyboard(options: {
   internal?: boolean;
   employeeOnly?: boolean;
+  feed?: boolean;
   branch?: string;
 } = {}) {
-  const { internal = false, employeeOnly = false, branch = '' } = options;
+  const { internal = false, employeeOnly = false, feed = false, branch = '' } = options;
+  if (feed) {
+    return {
+      inline_keyboard: [
+        [uiButton('📊 Trạng thái kênh', 'feed:status')],
+        [uiButton('❓ Trợ giúp', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
+      ],
+    };
+  }
   if (internal) {
     return {
       inline_keyboard: [
-        [uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')],
-        [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
+        [uiButton('🛡 Xác minh nội bộ', 'id:privileged')],
+        [uiButton('❓ Trợ giúp', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
       ],
     };
   }
   if (employeeOnly) {
     return {
       inline_keyboard: [
-        [uiButton(branch ? `👤 Nhân viên - ${branch}` : '👤 Tôi là nhân viên', 'id:employee')],
-        [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
+        [uiButton(branch ? `👤 Nhân viên · CN ${branch}` : '👤 Tôi là nhân viên', 'id:employee')],
+        [uiButton('❓ Trợ giúp', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
       ],
     };
   }
   return {
     inline_keyboard: [
       [uiButton('👤 Tôi là nhân viên', 'id:employee')],
-      [uiButton('🛡 Admin / HR / Kế toán / Giám đốc', 'id:privileged')],
-      [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
+      [uiButton('🛡 Admin · HR · Kế toán · Giám đốc', 'id:privileged')],
+      [uiButton('❓ Trợ giúp', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
     ],
   };
 }
@@ -381,6 +391,9 @@ export class SupportBotService {
     if (isTelegramConfigured() && getEmployeeGroupIds().length > 0) {
       console.log(`[support-bot] Nhóm nhân viên (chỉ vai trò nhân viên): ${getEmployeeGroupIds().join(', ')}`);
     }
+    if (isTelegramConfigured() && isHrFeedEnabled()) {
+      console.log(`[support-bot] Kênh thông báo vận hành HR: ${getHrFeedChatId()}`);
+    }
     if (isTelegramConfigured() && getAdminChatIds().some(id => id.startsWith('-')) && getAdminUserIds().length === 0) {
       console.warn('[support-bot] SUPPORT_ADMIN_CHAT_IDS có nhóm nhưng chưa đặt SUPPORT_ADMIN_USER_IDS — chưa ai bấm Duyệt được trong nhóm.');
     }
@@ -397,6 +410,7 @@ export class SupportBotService {
           { command: 'start', description: 'Bắt đầu báo lỗi' },
           { command: 'gui', description: 'Gửi Admin ngay' },
           { command: 'trangthai', description: 'Xem ticket gần nhất' },
+          { command: 'kenh', description: 'Trạng thái kênh thông báo HR' },
           { command: 'help', description: 'Hướng dẫn sử dụng' },
           { command: 'huy', description: 'Hủy phiên hiện tại' },
           { command: 'id', description: 'Lấy Chat ID nhóm & User ID' },
@@ -406,6 +420,7 @@ export class SupportBotService {
           '🤖 Trợ lý AI hỗ trợ sự cố hệ thống UBM.',
           '',
           'Gửi mô tả lỗi kèm ảnh chụp màn hình để được chẩn đoán và chuyển Admin xử lý.',
+          'Kênh thông báo vận hành HR nhận tin realtime về ca, điểm danh, ứng viên và thử việc.',
           'Gõ /start để bắt đầu.',
         ].join('\n')),
       ]);
@@ -433,8 +448,10 @@ export class SupportBotService {
         supportGroupIds: getSupportGroupIds(),
         employeeGroupIds: getEmployeeGroupIds(),
         internalGroupIds: getInternalGroupIds(),
+        hrFeedGroupId: getHrFeedChatId(),
         groupMode: getSupportGroupIds().length > 0 || getInternalGroupIds().length > 0 || getAdminChatIds().some(id => id.startsWith('-')),
       },
+      hrFeed: getHrFeedStats(),
       ai: {
         configured: isAiConfigured(),
         model: getAiModel(),
@@ -530,57 +547,80 @@ export class SupportBotService {
       : '';
   }
 
-  private welcomeKeyboard(internal = false, employeeOnly = false, branch = '') {
-    return buildWelcomeKeyboard({ internal, employeeOnly, branch });
+  private welcomeKeyboard(internal = false, employeeOnly = false, branch = '', feed = false) {
+    return buildWelcomeKeyboard({ internal, employeeOnly, branch, feed });
   }
 
   private async sendWelcome(chatId: string, text?: string, isGroup = false, chatTitle = ''): Promise<void> {
-    const internal = isInternalGroup(chatId);
-    const employeeOnly = !internal && isEmployeeOnlyGroup(chatId);
+    const feed = isHrFeedGroup(chatId);
+    const internal = !feed && isInternalGroup(chatId);
+    const employeeOnly = !feed && !internal && isEmployeeOnlyGroup(chatId);
     const branch = employeeOnly ? branchFromGroupTitle(chatTitle) : '';
-    const base = text || (internal
+    const base = text || (feed
       ? [
-        uiHeader('🛡 <b>Nhóm Nội bộ</b>', 'Chỉ dành cho Admin · HR · Kế toán · Giám đốc'),
+        uiHeader('📢 <b>KÊNH THÔNG BÁO VẬN HÀNH</b>', 'Nhận tin tự động từ hệ thống UBM HR'),
         '',
-        '👋 Chào mừng bạn!',
+        uiChip(isHrFeedEnabled() ? 'ok' : 'bad', isHrFeedEnabled() ? 'Đang hoạt động' : 'Đang tạm tắt'),
         '',
-        'Nhóm này chỉ hỗ trợ <b>nội bộ</b>. Để báo lỗi, bạn cần xác minh:',
-        '1️⃣ Chọn chức vụ',
-        '2️⃣ Nhập mã PIN nội bộ',
+        uiSection('Nhóm này gửi những gì?'),
+        uiBullets([
+          '🔁 Đổi ca / nhường ca',
+          '🗓️ Đăng ký lịch OFF',
+          '🕘 Điểm danh vào / ra ca',
+          '⚠️ Quên check-in / check-out',
+          '🧑‍💼 Ứng viên mới &amp; lịch phỏng vấn',
+          '🧪 Bắt đầu / kết thúc thử việc',
+          '📢 Phát hành lịch làm việc',
+        ]),
         '',
-        '👇 <b>Bấm nút bên dưới để bắt đầu</b>',
-        uiTip('Nhân viên thường vui lòng báo lỗi tại nhóm hỗ trợ chung.'),
+        uiTip('Bot chỉ gửi thông báo. Cần báo lỗi, bạn dùng nhóm hỗ trợ hoặc nhắn riêng bot.'),
       ].join('\n')
-      : employeeOnly
+      : internal
         ? [
-          uiHeader(
-            '👋 <b>Xin chào!</b>',
-            branch ? `Hỗ trợ nhân viên · Chi nhánh ${branch}` : 'Hỗ trợ nhân viên · Hoạt động 24/7',
-          ),
+          uiHeader('🛡 <b>NHÓM NỘI BỘ</b>', 'Admin · HR · Kế toán · Giám đốc'),
           '',
-          '<b>Mình có thể giúp bạn</b>',
-          '📸 Đọc ảnh chụp màn hình lỗi',
-          '🧠 Chẩn đoán nguyên nhân',
-          '🛠 Đề xuất hướng sửa',
-          '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
+          '👋 Chào mừng bạn đến với trợ lý vận hành nội bộ.',
           '',
-          '👇 <b>Bấm nút bên dưới để bắt đầu báo lỗi</b>',
+          uiSection('Xác minh 2 bước'),
+          uiNumbered(['Chọn đúng chức vụ', 'Nhập mã PIN riêng của chức vụ']),
+          '',
+          '👇 <b>Bấm nút bên dưới để bắt đầu</b>',
+          uiTip('Nhân viên thường vui lòng báo lỗi tại nhóm hỗ trợ chung.'),
         ].join('\n')
-        : [
-          uiHeader('👋 <b>Xin chào!</b>', 'Trợ lý sự cố hệ thống · Hoạt động 24/7'),
-          '',
-          '<b>Mình có thể giúp bạn</b>',
-          '📸 Đọc ảnh chụp màn hình lỗi',
-          '🧠 Chẩn đoán nguyên nhân',
-          '🛠 Đề xuất hướng sửa',
-          '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
-          '',
-          '👇 <b>Chọn vai trò để bắt đầu</b>',
-        ].join('\n'));
-    const body = isGroup && !internal
+        : employeeOnly
+          ? [
+            uiHeader(
+              '👋 <b>XIN CHÀO!</b>',
+              branch ? `Hỗ trợ nhân viên · Chi nhánh ${branch}` : 'Hỗ trợ nhân viên · Hoạt động 24/7',
+            ),
+            '',
+            uiSection('Mình có thể giúp bạn'),
+            uiBullets([
+              '📸 Đọc ảnh chụp màn hình lỗi',
+              '🧠 Chẩn đoán nguyên nhân',
+              '🛠 Đề xuất hướng xử lý',
+              '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
+            ]),
+            '',
+            '👇 <b>Bấm nút bên dưới để bắt đầu báo lỗi</b>',
+          ].join('\n')
+          : [
+            uiHeader('👋 <b>XIN CHÀO!</b>', 'Trợ lý sự cố hệ thống · Hoạt động 24/7'),
+            '',
+            uiSection('Mình có thể giúp bạn'),
+            uiBullets([
+              '📸 Đọc ảnh chụp màn hình lỗi',
+              '🧠 Chẩn đoán nguyên nhân',
+              '🛠 Đề xuất hướng xử lý',
+              '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
+            ]),
+            '',
+            '👇 <b>Chọn vai trò để bắt đầu</b>',
+          ].join('\n'));
+    const body = isGroup && !internal && !feed
       ? `${base}\n\n${uiTip('Bạn đang ở trong nhóm — nội dung và SĐT có thể hiện trước thành viên khác. Cần bảo mật thì nhắn riêng bot.')}`
       : base;
-    await sendMessage(chatId, body, { replyMarkup: this.welcomeKeyboard(internal, employeeOnly, branch) });
+    await sendMessage(chatId, body, { replyMarkup: this.welcomeKeyboard(internal, employeeOnly, branch, feed) });
   }
 
   private async sendChatInfo(
@@ -591,45 +631,68 @@ export class SupportBotService {
     isGroup: boolean,
   ): Promise<void> {
     await sendMessage(chatId, [
-      uiHeader('🆔 <b>Thông tin chat</b>', 'Dùng để cấu hình bot'),
+      uiHeader('🆔 <b>THÔNG TIN CHAT</b>', 'Dùng để cấu hình bot'),
       '',
-      `💬 <b>Chat ID</b>\n<code>${escapeHtml(chatId)}</code>`,
-      `📦 <b>Loại chat</b> · ${escapeHtml(chatType)}`,
-      `👤 <b>User ID</b>\n<code>${escapeHtml(userId || 'N/A')}</code>`,
-      username ? `🔗 <b>Username</b> · @${escapeHtml(username)}` : '',
+      uiCard([
+        `💬 <b>Chat ID</b>\n<code>${escapeHtml(chatId)}</code>`,
+        `📦 <b>Loại chat</b> · ${escapeHtml(chatType)}`,
+        `👤 <b>User ID</b> · <code>${escapeHtml(userId || 'N/A')}</code>`,
+        username ? `🔗 <b>Username</b> · @${escapeHtml(username)}` : '',
+      ]),
       isGroup
-        ? uiTip('Thêm Chat ID nhóm vào <code>SUPPORT_SUPPORT_GROUP_IDS</code> (hoặc <code>SUPPORT_ADMIN_CHAT_IDS</code>) rồi khởi động lại backend.')
+        ? `\n${uiTip('Thêm Chat ID nhóm vào <code>SUPPORT_SUPPORT_GROUP_IDS</code> (hoặc <code>SUPPORT_ADMIN_CHAT_IDS</code>) rồi khởi động lại backend.')}`
         : '',
     ].filter(Boolean).join('\n'));
   }
 
   private async sendHelp(chatId: string, isGroup = false, chatTitle = ''): Promise<void> {
+    const feed = isHrFeedGroup(chatId);
+    if (feed) {
+      await sendMessage(chatId, [
+        uiHeader('❓ <b>HƯỚNG DẪN KÊNH THÔNG BÁO</b>', 'Nhóm nhận tin tự động từ hệ thống'),
+        '',
+        uiSection('Cách hoạt động'),
+        uiBullets([
+          'Hệ thống tự gửi thông báo khi có nghiệp vụ mới.',
+          'Tin được giãn cách ~3 giây để tránh giới hạn Telegram.',
+          'Bot không trả lời tin nhắn thường trong nhóm này.',
+        ]),
+        '',
+        uiSection('Lệnh chính'),
+        '/start — Mở lại thẻ kênh',
+        '/trangthai — Trạng thái kênh',
+        '/id — Chat ID &amp; User ID',
+        '',
+        uiTip('Cần báo lỗi, bạn dùng nhóm hỗ trợ hoặc nhắn riêng bot.'),
+      ].join('\n'), {
+        replyMarkup: { inline_keyboard: [[uiButton('📊 Trạng thái kênh', 'feed:status')]] },
+      });
+      return;
+    }
     const internal = isInternalGroup(chatId);
     if (internal) {
       await sendMessage(chatId, [
-        uiHeader('❓ <b>Hướng dẫn nhóm Nội bộ</b>', 'Chỉ Admin · HR · Kế toán · Giám đốc'),
+        uiHeader('❓ <b>HƯỚNG DẪN NỘI BỘ</b>', 'Admin · HR · Kế toán · Giám đốc'),
         '',
-        '<b>⚡ Quy trình</b>',
-        '1. Bấm <b>Bắt đầu xác minh nội bộ</b>',
-        '2. Chọn đúng chức vụ',
-        '3. Nhập mã PIN nội bộ',
-        '4. Mô tả sự cố, gửi ảnh nếu có',
-        '5. Gõ /gui hoặc bấm <b>Gửi Admin</b>',
+        uiSection('Quy trình 5 bước'),
+        uiNumbered([
+          'Bấm <b>Xác minh nội bộ</b>',
+          'Chọn đúng chức vụ',
+          'Nhập mã PIN riêng',
+          'Mô tả sự cố, gửi ảnh nếu có',
+          'Bấm <b>Gửi Admin</b> hoặc gõ /gui',
+        ]),
         '',
-        '<b>Lệnh chính</b>',
+        uiSection('Lệnh chính'),
         '/start — Bắt đầu lại',
         '/gui — Gửi Admin khi đã mô tả xong',
         '/trangthai — Xem ticket gần nhất',
         '/huy — Hủy phiên hiện tại',
-        '/id — Lấy Chat ID nhóm &amp; User ID',
+        '/id — Chat ID &amp; User ID',
         '',
-        uiTip('🔒 Không chia sẻ mã PIN cho người khác.'),
+        uiTip('Không chia sẻ mã PIN cho bất kỳ ai.'),
       ].join('\n'), {
-        replyMarkup: {
-          inline_keyboard: [
-            [uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')],
-          ],
-        },
+        replyMarkup: { inline_keyboard: [[uiButton('🛡 Xác minh nội bộ', 'id:privileged')]] },
       });
       return;
     }
@@ -637,51 +700,55 @@ export class SupportBotService {
       const branch = branchFromGroupTitle(chatTitle);
       await sendMessage(chatId, [
         uiHeader(
-          '❓ <b>Hướng dẫn báo lỗi</b>',
+          '❓ <b>HƯỚNG DẪN BÁO LỖI</b>',
           branch ? `Nhân viên · Chi nhánh ${branch}` : 'Dành cho nhân viên cửa hàng',
         ),
         '',
-        '<b>⚡ Quy trình</b>',
-        '1. Bấm <b>Tôi là nhân viên</b>',
-        '2. Nhập <b>Mã NV</b>',
-        '3. Nhập <b>SĐT</b> đã đăng ký',
-        '4. Mô tả sự cố, gửi ảnh nếu có',
-        '5. Gõ /gui hoặc bấm <b>Gửi Admin</b>',
+        uiSection('Quy trình 5 bước'),
+        uiNumbered([
+          'Bấm <b>Tôi là nhân viên</b>',
+          'Nhập <b>Mã NV</b>',
+          'Nhập <b>SĐT</b> đã đăng ký',
+          'Mô tả sự cố, gửi ảnh nếu có',
+          'Bấm <b>Gửi Admin</b> hoặc gõ /gui',
+        ]),
         '',
-        '<b>Lệnh chính</b>',
+        uiSection('Lệnh chính'),
         '/start — Bắt đầu lại',
         '/gui — Gửi Admin khi đã mô tả xong',
         '/trangthai — Xem ticket gần nhất',
         '/huy — Hủy phiên hiện tại',
-        '/id — Lấy Chat ID nhóm &amp; User ID',
+        '/id — Chat ID &amp; User ID',
         '',
-        uiTip('🔒 Không gửi mật khẩu, PIN, CCCD hay số tài khoản ngân hàng.'),
+        uiTip('Không gửi mật khẩu, PIN, CCCD hay số tài khoản ngân hàng.'),
         isGroup ? '⚠️ <i>Trong nhóm, nội dung và SĐT có thể bị thành viên khác nhìn thấy.</i>' : '',
       ].filter(Boolean).join('\n'), {
         replyMarkup: {
           inline_keyboard: [
-            [uiButton(branch ? `👤 Nhân viên - ${branch}` : '🚀 Bắt đầu báo lỗi', 'id:employee')],
+            [uiButton(branch ? `👤 Nhân viên · CN ${branch}` : '🚀 Bắt đầu báo lỗi', 'id:employee')],
           ],
         },
       });
       return;
     }
     await sendMessage(chatId, [
-      uiHeader('❓ <b>Hướng dẫn sử dụng</b>', 'Mọi thứ bạn cần trong 30 giây'),
+      uiHeader('❓ <b>HƯỚNG DẪN SỬ DỤNG</b>', 'Mọi thứ bạn cần trong 30 giây'),
       '',
-      '<b>⚡ Lệnh chính</b>',
+      uiSection('Lệnh chính'),
       '/start — Bắt đầu báo lỗi',
       '/gui — Gửi Admin khi đã mô tả xong',
       '/trangthai — Xem ticket gần nhất',
       '/huy — Hủy phiên hiện tại',
-      '/id — Lấy Chat ID nhóm &amp; User ID',
+      '/id — Chat ID &amp; User ID',
       '',
-      '<b>💡 Mẹo để AI chẩn đoán tốt hơn</b>',
-      '• Gửi ảnh chụp màn hình lỗi',
-      '• Nói rõ thao tác đang làm khi lỗi',
-      '• Ghi thời điểm và tài khoản gặp lỗi',
+      uiSection('💡 Mẹo để AI chẩn đoán tốt hơn'),
+      uiBullets([
+        'Gửi ảnh chụp màn hình lỗi',
+        'Nói rõ thao tác đang làm khi lỗi',
+        'Ghi thời điểm và tài khoản gặp lỗi',
+      ]),
       '',
-      uiTip('🔒 Không gửi mật khẩu, PIN, CCCD hay số tài khoản ngân hàng.'),
+      uiTip('Không gửi mật khẩu, PIN, CCCD hay số tài khoản ngân hàng.'),
       isGroup ? '⚠️ <i>Trong nhóm, nội dung và SĐT có thể bị thành viên khác nhìn thấy.</i>' : '',
     ].filter(Boolean).join('\n'), {
       replyMarkup: {
@@ -693,11 +760,42 @@ export class SupportBotService {
     });
   }
 
+  /** Thẻ trạng thái kênh thông báo vận hành (nhóm -1005948491887). */
+  private async sendFeedStatusCard(chatId: string): Promise<void> {
+    const stats = getHrFeedStats();
+    const enabled = isHrFeedEnabled();
+    const last = stats.lastSentAt
+      ? formatTime(new Date(stats.lastSentAt).toISOString())
+      : 'Chưa có';
+    await sendMessage(chatId, [
+      uiHeader('📊 <b>KÊNH THÔNG BÁO HR</b>', 'Trạng thái realtime'),
+      '',
+      uiCard([
+        uiChip(enabled ? 'ok' : 'bad', enabled ? 'Đang hoạt động' : 'Đang tạm tắt'),
+        `🏠 <b>Chat ID</b> · <code>${escapeHtml(getHrFeedChatId())}</code>`,
+        `📨 <b>Đã gửi</b> · ${stats.sent}`,
+        `❌ <b>Lỗi</b> · ${stats.failed}`,
+        `⏳ <b>Hàng đợi</b> · ${stats.queued}`,
+        `🕒 <b>Tin gần nhất</b> · ${escapeHtml(last)}`,
+        stats.lastTitle ? `📝 ${escapeHtml(stats.lastTitle)}` : '',
+        stats.lastError ? `⚠️ ${escapeHtml(stats.lastError)}` : '',
+      ]),
+      '',
+      uiTip('Tin được giãn cách ~3 giây để tránh giới hạn Telegram.'),
+    ].filter(Boolean).join('\n'), {
+      replyMarkup: {
+        inline_keyboard: [
+          [uiButton('🔄 Làm mới', 'feed:status')],
+          [uiButton('🧪 Gửi tin thử', 'feed:test'), uiButton('🆔 Chat ID', 'id:chat')],
+        ],
+      },
+    });
+  }
+
   private async sendCancelled(chatId: string): Promise<void> {
     await sendMessage(chatId, [
-      uiHeader('🛑 <b>Đã hủy phiên</b>'),
+      uiHeader('🛑 <b>ĐÃ HỦY PHIÊN</b>', 'Không có thay đổi nào được gửi tới Admin'),
       '',
-      'Không có thay đổi nào được gửi tới Admin.',
       'Bạn có thể bắt đầu lại bất cứ lúc nào.',
     ].join('\n'), {
       replyMarkup: { inline_keyboard: [[uiButton('🚀 Bắt đầu lại', 'flow:new')]] },
@@ -726,14 +824,34 @@ export class SupportBotService {
         await this.sendChatInfo(chatId, chatType, userId, username, group);
         return;
       }
+      // Kênh thông báo vận hành: chỉ có vài lệnh điều hướng, không mở phiên báo lỗi.
+      if (isHrFeedGroup(chatId)) {
+        if (command === '/start') {
+          await this.sendWelcome(chatId, undefined, group, chatTitle);
+          return;
+        }
+        if (command === '/help' || command === '/trogiup') {
+          await this.sendHelp(chatId, group, chatTitle);
+          return;
+        }
+        if (command === '/trangthai' || command === '/status' || command === '/kenh' || command === '/feed') {
+          await this.sendFeedStatusCard(chatId);
+          return;
+        }
+        await this.sendHelp(chatId, group, chatTitle);
+        return;
+      }
+      if (command === '/kenh' || command === '/feed') {
+        await this.sendFeedStatusCard(chatId);
+        return;
+      }
       if (group && !isAllowedSupportGroup(chatId)) {
         // Nhóm chưa cấu hình: chỉ trả lời lệnh trợ giúp để Admin biết cách bật.
         if (command === '/start' || command === '/help' || command === '/trogiup') {
           await sendMessage(chatId, [
-            uiHeader('⚠️ <b>Nhóm chưa được cấu hình</b>'),
+            uiHeader('⚠️ <b>NHÓM CHƯA ĐƯỢC CẤU HÌNH</b>', 'Bot chưa nhận yêu cầu hỗ trợ tại đây'),
             '',
-            'Nhóm này chưa bật nhận yêu cầu hỗ trợ.',
-            `💬 Chat ID: <code>${escapeHtml(chatId)}</code>`,
+            uiCard([`💬 Chat ID · <code>${escapeHtml(chatId)}</code>`]),
             '',
             'Admin thêm Chat ID này vào <code>SUPPORT_SUPPORT_GROUP_IDS</code> (hoặc <code>SUPPORT_ADMIN_CHAT_IDS</code>) rồi khởi động lại backend.',
           ].join('\n'));
@@ -796,9 +914,9 @@ export class SupportBotService {
           await this.finalizeTicket(session, chatId, true);
         } else {
           await sendMessage(chatId, [
-            uiHeader('📭 <b>Chưa có nội dung để gửi</b>'),
+            uiHeader('📭 <b>CHƯA CÓ NỘI DUNG ĐỂ GỬI</b>', 'Hãy mô tả lỗi trước khi gửi Admin'),
             '',
-            'Hãy mô tả lỗi hoặc gửi ảnh chụp màn hình trước, rồi gõ /gui.',
+            'Bạn mô tả lỗi hoặc gửi ảnh chụp màn hình, rồi gõ /gui.',
           ].join('\n'), {
             replyMarkup: { inline_keyboard: [[uiButton('🚀 Bắt đầu báo lỗi', 'flow:new')]] },
           });
@@ -809,9 +927,9 @@ export class SupportBotService {
         const ticketId = String(session.data?.last_ticket_id || '');
         if (!ticketId) {
           await sendMessage(chatId, [
-            uiHeader('🎫 <b>Chưa có ticket</b>'),
+            uiHeader('🎫 <b>CHƯA CÓ TICKET</b>', 'Bạn chưa gửi yêu cầu nào'),
             '',
-            'Bạn chưa gửi yêu cầu nào.',
+            'Bấm nút bên dưới để bắt đầu báo lỗi.',
           ].join('\n'), {
             replyMarkup: { inline_keyboard: [[uiButton('🚀 Báo lỗi ngay', 'flow:new')]] },
           });
@@ -821,13 +939,13 @@ export class SupportBotService {
         return;
       }
       await sendMessage(chatId, [
-        uiHeader('❔ <b>Lệnh chưa hỗ trợ</b>'),
+        uiHeader('❔ <b>LỆNH CHƯA HỖ TRỢ</b>'),
         '',
         'Gõ /help để xem hướng dẫn, hoặc /start để bắt đầu báo lỗi.',
       ].join('\n'), {
         replyMarkup: {
           inline_keyboard: [
-            [uiButton('❓ Hướng dẫn', 'help:main')],
+            [uiButton('❓ Trợ giúp', 'help:main')],
             [uiButton('🚀 Bắt đầu', 'flow:new')],
           ],
         },
@@ -854,9 +972,9 @@ export class SupportBotService {
         return;
       }
       await this.sendWelcome(chatId, [
-        uiHeader('👋 <b>Bạn cần hỗ trợ sự cố nào?</b>', 'Chọn vai trò để bắt đầu'),
+        uiHeader('👋 <b>BẠN CẦN HỖ TRỢ SỰ CỐ NÀO?</b>', 'Chọn vai trò để bắt đầu'),
         '',
-        'Mình sẽ xác minh danh tính trước khi ghi nhận lỗi.',
+        uiCard(['Mình sẽ xác minh danh tính trước khi ghi nhận lỗi.']),
       ].join('\n'), group);
       return;
     }
@@ -865,7 +983,9 @@ export class SupportBotService {
       const code = normalizeEmployeeCode(text);
       if (!code || code.length < 4) {
         await sendMessage(chatId, [
-          uiHeader('⚠️ <b>Mã NV chưa đúng</b>', 'Bước 1/3 · Danh tính'),
+          uiHeader('⚠️ <b>MÃ NV CHƯA ĐÚNG</b>', 'Bước 1/3 · Danh tính'),
+          '',
+          uiSteps(1, 3, 'Danh tính'),
           '',
           'Bạn nhập lại giúp mình.',
           'Ví dụ: <code>UBM_NV000001</code> hoặc <code>000001</code>',
@@ -876,9 +996,11 @@ export class SupportBotService {
       session.state = 'AWAIT_EMPLOYEE_PHONE';
       await this.save(session);
       await sendMessage(chatId, [
-        uiHeader('📞 <b>Xác minh số điện thoại</b>', 'Bước 2/3 · Danh tính'),
+        uiHeader('📞 <b>XÁC MINH SỐ ĐIỆN THOẠI</b>', 'Bước 2/3 · Danh tính'),
         '',
-        `✅ Đã nhận mã <b>${escapeHtml(code)}</b>`,
+        uiSteps(2, 3, 'Danh tính'),
+        '',
+        uiCard([`✅ Đã nhận mã <b>${escapeHtml(code)}</b>`]),
         '',
         'Nhập <b>số điện thoại</b> đã đăng ký với công ty.',
         'Ví dụ: <code>0901234567</code>',
@@ -930,11 +1052,13 @@ export class SupportBotService {
     }
     rows.push([uiButton('✖️ Hủy', 'flow:cancel')]);
     await sendMessage(chatId, [
-      uiHeader('🛡 <b>Xác minh chức vụ</b>', 'Dành cho Admin · HR · Kế toán · Giám đốc'),
+      uiHeader('🛡 <b>XÁC MINH CHỨC VỤ</b>', 'Admin · HR · Kế toán · Giám đốc'),
       '',
       ...(prefix ? [prefix, ''] : []),
+      uiSteps(1, 3, 'Chọn chức vụ'),
+      '',
       '👇 <b>Chọn đúng chức vụ của bạn</b>',
-      uiTip('Sau khi chọn chức vụ, bạn sẽ nhập mã PIN tương ứng.'),
+      uiTip('Sau khi chọn, bạn nhập mã PIN tương ứng.'),
     ].join('\n'), { replyMarkup: { inline_keyboard: rows } });
   }
 
@@ -970,15 +1094,45 @@ export class SupportBotService {
       return;
     }
 
+    if (data === 'feed:status') {
+      await answerCallbackQuery(callbackId, 'Đang tải trạng thái kênh');
+      await this.sendFeedStatusCard(chatId);
+      return;
+    }
+
+    if (data === 'feed:test') {
+      const allowed = await this.isAdminActor(chatId, chatType, userId);
+      if (!allowed) {
+        await answerCallbackQuery(callbackId, 'Chỉ Admin/Giám đốc được gửi tin thử');
+        return;
+      }
+      await answerCallbackQuery(callbackId, 'Đang gửi tin thử...');
+      const result = await sendHrFeedTest();
+      await sendMessage(chatId, [
+        uiHeader(
+          result.ok ? '🧪 <b>ĐÃ GỬI TIN THỬ</b>' : '❌ <b>GỬI TIN THỬ THẤT BẠI</b>',
+          result.ok ? 'Kênh thông báo hoạt động bình thường' : 'Kiểm tra lại cấu hình bot',
+        ),
+        '',
+        uiCard([
+          uiChip(result.ok ? 'ok' : 'bad', result.ok ? 'Thành công' : 'Thất bại'),
+          result.ok ? '' : escapeHtml(result.description || 'Không rõ nguyên nhân'),
+          result.ok ? `🏠 <code>${escapeHtml(getHrFeedChatId())}</code>` : '',
+        ]),
+      ].filter(Boolean).join('\n'));
+      return;
+    }
+
     if (data === 'id:employee') {
       if (isInternalGroup(chatId)) {
         await answerCallbackQuery(callbackId, 'Nhóm Nội bộ chỉ dành cho Admin/HR/Kế toán/Giám đốc');
         await sendMessage(chatId, [
-          uiHeader('⛔ <b>Không đúng nhóm</b>', 'Nhóm Nội bộ'),
+          uiHeader('⛔ <b>KHÔNG ĐÚNG NHÓM</b>', 'Nhóm Nội bộ'),
           '',
-          'Nhóm này chỉ hỗ trợ <b>Admin · HR · Kế toán · Giám đốc</b>.',
-          '',
-          'Nhân viên vui lòng báo lỗi tại nhóm hỗ trợ chung.',
+          uiCard([
+            'Nhóm này chỉ hỗ trợ <b>Admin · HR · Kế toán · Giám đốc</b>.',
+            'Nhân viên vui lòng báo lỗi tại nhóm hỗ trợ chung.',
+          ]),
         ].join('\n'));
         return;
       }
@@ -993,13 +1147,14 @@ export class SupportBotService {
       session.data.sender_name = fullName;
       await this.save(session);
       await sendMessage(chatId, [
-        uiHeader('👤 <b>Xác minh nhân viên</b>', 'Bảo mật thông tin trước khi ghi nhận lỗi'),
+        uiHeader('👤 <b>XÁC MINH NHÂN VIÊN</b>', 'Bảo mật thông tin trước khi ghi nhận lỗi'),
         '',
         ...(group ? [this.mentionOf(userId, fullName), ''] : []),
         uiSteps(1, 3, 'Danh tính'),
         '',
-        'Vui lòng nhập <b>Mã nhân viên</b> của bạn.',
+        uiSection('Nhập Mã nhân viên'),
         'Ví dụ: <code>UBM_NV000001</code> hoặc <code>000001</code>',
+        '',
         uiTip('Mã NV và SĐT phải khớp với hồ sơ nhân sự của công ty.'),
       ].join('\n'), {
         replyMarkup: { inline_keyboard: [[uiButton('✖️ Hủy', 'flow:cancel')]] },
@@ -1011,10 +1166,12 @@ export class SupportBotService {
       if (isEmployeeOnlyGroup(chatId)) {
         await answerCallbackQuery(callbackId, 'Nhóm này chỉ dành cho nhân viên');
         await sendMessage(chatId, [
-          uiHeader('⛔ <b>Nhóm nhân viên</b>', 'Chỉ dành cho nhân viên cửa hàng'),
+          uiHeader('⛔ <b>NHÓM NHÂN VIÊN</b>', 'Chỉ dành cho nhân viên cửa hàng'),
           '',
-          'Nhóm này không dùng xác minh Admin/HR/Kế toán/Giám đốc.',
-          'Vui lòng bấm <b>Tôi là nhân viên</b> để báo lỗi.',
+          uiCard([
+            'Nhóm này không dùng xác minh Admin/HR/Kế toán/Giám đốc.',
+            'Vui lòng bấm <b>Tôi là nhân viên</b> để báo lỗi.',
+          ]),
         ].join('\n'), {
           replyMarkup: { inline_keyboard: [[uiButton('👤 Tôi là nhân viên', 'id:employee')]] },
         });
@@ -1075,9 +1232,9 @@ export class SupportBotService {
       } else {
         await answerCallbackQuery(callbackId, 'Chưa có nội dung để gửi');
         await sendMessage(chatId, [
-          uiHeader('📭 <b>Chưa có nội dung</b>'),
+          uiHeader('📭 <b>CHƯA CÓ NỘI DUNG</b>', 'Chưa thể gửi Admin'),
           '',
-          'Hãy mô tả lỗi hoặc gửi ảnh chụp màn hình trước, rồi gửi Admin.',
+          'Hãy mô tả lỗi hoặc gửi ảnh chụp màn hình trước.',
         ].join('\n'), {
           replyMarkup: { inline_keyboard: [[uiButton('🚀 Bắt đầu báo lỗi', 'flow:new')]] },
         });
@@ -1137,16 +1294,16 @@ export class SupportBotService {
         try {
           const ticket = await this.approveTicket(ticketId, chatId, '', 'telegram');
           await sendMessage(chatId, [
-            uiHeader('✅ <b>Đã duyệt yêu cầu</b>'),
+            uiHeader('✅ <b>ĐÃ DUYỆT YÊU CẦU</b>', `Mã · <code>${escapeHtml(ticketId)}</code>`),
             '',
-            `👤 ${this.mentionOf(userId, fullName, 'Admin')} đã phê duyệt`,
-            `🎫 <code>${escapeHtml(ticketId)}</code>`,
+            uiCard([
+              uiChip('ok', 'Admin đã phê duyệt'),
+              `👤 ${this.mentionOf(userId, fullName, 'Admin')}`,
+              ticket?.github_pr_url ? `🔗 ${escapeHtml(ticket.github_pr_url)}` : '',
+            ]),
             ticket?.github_pr_url
-              ? `🔗 <b>Pull Request</b>\n${escapeHtml(ticket.github_pr_url)}`
-              : '',
-            ticket?.github_pr_url
-              ? uiTip('Admin vào GitHub kiểm tra và merge vào nhánh <code>vps</code> để phát hành.')
-              : uiTip('GitHub chưa cấu hình nên chưa tạo PR — xem tab Sự cố &amp; AI trên web quản trị.'),
+              ? `\n${uiTip('Admin vào GitHub kiểm tra và merge vào nhánh <code>vps</code> để phát hành.')}`
+              : `\n${uiTip('GitHub chưa cấu hình nên chưa tạo PR — xem tab Sự cố &amp; AI trên web quản trị.')}`,
           ].filter(Boolean).join('\n'));
           // Bỏ nút trên thẻ cũ để tránh bấm duyệt lặp.
           const messageId = Number(query?.message?.message_id || 0);
@@ -1155,9 +1312,9 @@ export class SupportBotService {
           }
         } catch (err: any) {
           await sendMessage(chatId, [
-            uiHeader('❌ <b>Không duyệt được</b>'),
+            uiHeader('❌ <b>KHÔNG DUYỆT ĐƯỢC</b>'),
             '',
-            escapeHtml(err?.message || String(err)),
+            uiCard([escapeHtml(err?.message || String(err))]),
           ].join('\n'));
         }
         return;
@@ -1169,12 +1326,14 @@ export class SupportBotService {
         session.data.reject_ticket_id = ticketId;
         await this.save(session);
         await sendMessage(chatId, [
-          uiHeader('📝 <b>Lý do từ chối</b>'),
+          uiHeader('📝 <b>LÝ DO TỪ CHỐI</b>', `Mã · <code>${escapeHtml(ticketId)}</code>`),
           '',
-          `${this.mentionOf(userId, fullName, 'Admin')} nhập lý do cho yêu cầu`,
-          `🎫 <code>${escapeHtml(ticketId)}</code>`,
+          uiCard([
+            `👤 ${this.mentionOf(userId, fullName, 'Admin')}`,
+            'Lý do sẽ được gửi lại cho người báo.',
+          ]),
           '',
-          'Lý do sẽ được gửi lại cho người báo.',
+          'Nhập <b>lý do từ chối</b> vào chat.',
         ].join('\n'), {
           replyMarkup: { inline_keyboard: [[uiButton('✖️ Bỏ qua', 'flow:cancel')]] },
         });
@@ -1191,7 +1350,9 @@ export class SupportBotService {
     const phone = normalizePhoneDigits(text);
     if (phone.length < 9) {
       await sendMessage(chatId, [
-        uiHeader('📞 <b>Số điện thoại chưa hợp lệ</b>', 'Bước 2/3 · Xác minh'),
+        uiHeader('📞 <b>SỐ ĐIỆN THOẠI CHƯA HỢP LỆ</b>', 'Bước 2/3 · Xác minh'),
+        '',
+        uiSteps(2, 3, 'Danh tính'),
         '',
         'Số điện thoại cần có ít nhất 9 chữ số.',
         'Ví dụ: <code>0901234567</code>',
@@ -1207,11 +1368,12 @@ export class SupportBotService {
       if (attempts >= 3) {
         await deleteSession(session.chat_id);
         await sendMessage(chatId, [
-          uiHeader('🔒 <b>Tạm khóa xác minh</b>'),
+          uiHeader('🔒 <b>TẠM KHÓA XÁC MINH</b>', 'Đã thử 3 lần chưa thành công'),
           '',
-          'Mình chưa xác minh được sau 3 lần thử.',
-          '',
-          'Vui lòng kiểm tra lại <b>Mã NV / SĐT</b> hoặc liên hệ Admin để được hỗ trợ.',
+          uiCard([
+            'Vui lòng kiểm tra lại <b>Mã NV / SĐT</b>.',
+            'Hoặc liên hệ Admin để được hỗ trợ.',
+          ]),
         ].join('\n'), {
           replyMarkup: { inline_keyboard: [[uiButton('🔄 Thử lại', 'flow:new')]] },
         });
@@ -1226,11 +1388,13 @@ export class SupportBotService {
             : 'Thông tin chưa đúng.';
       await this.save(session);
       await sendMessage(chatId, [
-        uiHeader('⚠️ <b>Chưa xác minh được</b>', 'Bước 2/3 · Xác minh'),
+        uiHeader('⚠️ <b>CHƯA XÁC MINH ĐƯỢC</b>', 'Bước 2/3 · Xác minh'),
         '',
-        `❌ ${escapeHtml(reason)}`,
+        uiSteps(2, 3, 'Danh tính'),
         '',
-        `Bạn nhập lại <b>số điện thoại</b> giúp mình.`,
+        uiCard([`❌ ${escapeHtml(reason)}`]),
+        '',
+        'Bạn nhập lại <b>số điện thoại</b> giúp mình.',
         uiTip(`Còn ${3 - attempts} lần thử.`),
       ].join('\n'));
       return;
@@ -1254,14 +1418,17 @@ export class SupportBotService {
     await this.save(session);
 
     await sendMessage(chatId, [
-      uiHeader('✅ <b>Xác minh thành công</b>', 'Bước 3/3 · Mô tả sự cố'),
+      uiHeader('✅ <b>XÁC MINH THÀNH CÔNG</b>', 'Bước 3/3 · Mô tả sự cố'),
       '',
-      `👤 <b>${escapeHtml(employee?.full_name || 'Nhân viên')}</b>`,
-      `🆔 Mã NV · <code>${escapeHtml(employee?.employee_code || '')}</code>`,
+      uiCard([
+        uiChip('ok', 'Danh tính đã xác minh'),
+        `👤 <b>${escapeHtml(employee?.full_name || 'Nhân viên')}</b>`,
+        `🆔 Mã NV · <code>${escapeHtml(employee?.employee_code || '')}</code>`,
+      ]),
       '',
       uiSteps(3, 3, 'Mô tả sự cố'),
       '',
-      '📝 <b>Mô tả lỗi</b> bạn đang gặp.',
+      uiSection('📝 Mô tả lỗi bạn đang gặp'),
       '📸 Gửi kèm <b>ảnh chụp màn hình</b> để AI đọc chính xác hơn.',
       '',
       'Khi đã đủ thông tin, gõ /gui để chuyển Admin.',
@@ -1288,12 +1455,14 @@ export class SupportBotService {
       session.data.pin_attempt_message_ids = [];
       session.state = 'AWAIT_PRIVILEGED_CODE';
       const prompt = await sendMessage(chatId, [
-        uiHeader('🔑 <b>Nhập mã PIN nội bộ</b>', 'Bước 2/3 · Xác minh chức vụ'),
+        uiHeader('🔑 <b>NHẬP MÃ PIN</b>', 'Bước 2/3 · Xác minh chức vụ'),
         '',
-        `Chức vụ: <b>${escapeHtml(roleLabel(role))}</b>`,
+        uiSteps(2, 3, 'Xác minh chức vụ'),
+        '',
+        uiCard([`Chức vụ · <b>${escapeHtml(roleLabel(role))}</b>`]),
         '',
         'Nhập <b>mã PIN</b> tương ứng với chức vụ của bạn.',
-        uiTip('Mỗi chức vụ có mã PIN riêng. Không chia sẻ cho người khác.'),
+        uiTip('Mỗi chức vụ có PIN riêng. Tin nhắn PIN sẽ được xóa ngay sau khi xác minh.'),
       ].join('\n'), {
         replyMarkup: { inline_keyboard: [[uiButton('✖️ Hủy', 'flow:cancel')]] },
       });
@@ -1318,18 +1487,19 @@ export class SupportBotService {
         await this.deleteMessages(chatId, pinIds);
         await deleteSession(session.chat_id);
         await sendMessage(chatId, [
-          uiHeader('🔒 <b>Tạm khóa xác minh</b>'),
+          uiHeader('🔒 <b>TẠM KHÓA XÁC MINH</b>', 'Sai mã PIN 3 lần'),
           '',
-          'Sai mã PIN 3 lần.',
-          '',
-          'Vui lòng thử lại sau, hoặc liên hệ Admin để được cấp lại PIN.',
+          uiCard([
+            'Vui lòng thử lại sau.',
+            'Hoặc liên hệ Admin để được cấp lại PIN.',
+          ]),
         ].join('\n'), {
           replyMarkup: { inline_keyboard: [[uiButton('🔄 Thử lại', 'flow:new')]] },
         });
         return;
       }
       const warning = await sendMessage(chatId, [
-        uiHeader('⚠️ <b>Mã PIN chưa đúng</b>'),
+        uiHeader('⚠️ <b>MÃ PIN CHƯA ĐÚNG</b>', 'Bước 2/3 · Xác minh chức vụ'),
         '',
         'Bạn nhập lại giúp mình.',
         uiTip(`Còn ${3 - attempts} lần thử.`),
@@ -1393,14 +1563,17 @@ export class SupportBotService {
     session.state = 'AWAIT_DESCRIPTION';
     await this.save(session);
     await sendMessage(chatId, [
-      uiHeader('✅ <b>Xác minh thành công</b>', 'Bước 3/3 · Mô tả sự cố'),
+      uiHeader('✅ <b>XÁC MINH THÀNH CÔNG</b>', 'Bước 3/3 · Mô tả sự cố'),
       '',
-      `🛡 Chức vụ: <b>${escapeHtml(roleLabel(role))}</b>`,
-      '🔒 Mã PIN đã được xóa khỏi cuộc trò chuyện.',
+      uiCard([
+        uiChip('ok', 'Chức vụ đã xác minh'),
+        `🛡 <b>${escapeHtml(roleLabel(role))}</b>`,
+        '🔒 Mã PIN đã được xóa khỏi cuộc trò chuyện.',
+      ]),
       '',
       uiSteps(3, 3, 'Mô tả sự cố'),
       '',
-      '📝 <b>Mô tả sự cố</b> bạn đang gặp.',
+      uiSection('📝 Mô tả sự cố bạn đang gặp'),
       '📸 Gửi kèm <b>ảnh chụp màn hình</b> nếu có.',
       '',
       'Khi đã đủ thông tin, gõ /gui để chuyển Admin duyệt.',
@@ -1419,7 +1592,7 @@ export class SupportBotService {
     const ticketId = String(session.data.reject_ticket_id || '');
     if (!ticketId) {
       await sendMessage(chatId, [
-        uiHeader('🔎 <b>Không tìm thấy yêu cầu</b>'),
+        uiHeader('🔎 <b>KHÔNG TÌM THẤY YÊU CẦU</b>'),
         '',
         'Gõ /start để bắt đầu lại.',
       ].join('\n'));
@@ -1432,18 +1605,17 @@ export class SupportBotService {
     try {
       await this.rejectTicket(ticketId, chatId, text.trim(), 'telegram');
       await sendMessage(chatId, [
-        uiHeader('❌ <b>Đã từ chối yêu cầu</b>'),
+        uiHeader('❌ <b>ĐÃ TỪ CHỐI YÊU CẦU</b>', `Mã · <code>${escapeHtml(ticketId)}</code>`),
         '',
-        `🎫 <code>${escapeHtml(ticketId)}</code>`,
-        `📝 Lý do: ${escapeHtml(text.trim())}`,
+        uiCard([`📝 Lý do · ${escapeHtml(text.trim())}`]),
         '',
         'Người báo đã được thông báo.',
       ].join('\n'));
     } catch (err: any) {
       await sendMessage(chatId, [
-        uiHeader('❌ <b>Không từ chối được</b>'),
+        uiHeader('❌ <b>KHÔNG TỪ CHỐI ĐƯỢC</b>'),
         '',
-        escapeHtml(err?.message || String(err)),
+        uiCard([escapeHtml(err?.message || String(err))]),
       ].join('\n'));
     }
     session.state = 'IDLE';
@@ -1517,9 +1689,8 @@ export class SupportBotService {
     const identity = this.identityOf(session);
     if (!identity) {
       await sendMessage(chatId, [
-        uiHeader('⌛ <b>Phiên đã hết</b>'),
+        uiHeader('⌛ <b>PHIÊN ĐÃ HẾT</b>', 'Phiên xác minh không còn hiệu lực'),
         '',
-        'Phiên xác minh không còn hiệu lực.',
         'Bạn bắt đầu lại để tiếp tục báo lỗi nhé.',
       ].join('\n'), {
         replyMarkup: { inline_keyboard: [[uiButton('🚀 Bắt đầu lại', 'flow:new')]] },
@@ -1528,11 +1699,11 @@ export class SupportBotService {
     }
     if (isInternalGroup(chatId) && identity.kind !== 'PRIVILEGED') {
       await sendMessage(chatId, [
-        uiHeader('⛔ <b>Nhóm Nội bộ</b>', 'Chỉ Admin · HR · Kế toán · Giám đốc'),
+        uiHeader('⛔ <b>NHÓM NỘI BỘ</b>', 'Chỉ Admin · HR · Kế toán · Giám đốc'),
         '',
-        'Bạn cần xác minh chức vụ và mã PIN trước khi báo lỗi tại nhóm này.',
+        uiCard(['Bạn cần xác minh chức vụ và mã PIN trước khi báo lỗi tại nhóm này.']),
       ].join('\n'), {
-        replyMarkup: { inline_keyboard: [[uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')]] },
+        replyMarkup: { inline_keyboard: [[uiButton('🛡 Xác minh nội bộ', 'id:privileged')]] },
       });
       return;
     }
@@ -1548,7 +1719,7 @@ export class SupportBotService {
     const userText = text || (savedPhotos.length ? '[Người dùng gửi ảnh chụp màn hình]' : '');
     if (!userText && !savedPhotos.length) {
       await sendMessage(chatId, [
-        uiHeader('📎 <b>Chưa nhận được nội dung</b>'),
+        uiHeader('📎 <b>CHƯA NHẬN ĐƯỢC NỘI DUNG</b>', 'Mình đang chờ mô tả hoặc ảnh lỗi'),
         '',
         'Bạn gửi mô tả lỗi hoặc ảnh chụp màn hình giúp mình nhé.',
       ].join('\n'));
@@ -1614,12 +1785,12 @@ export class SupportBotService {
     await this.save(session);
 
     await sendMessage(chatId, [
-      '🤖 UBM SUPPORT AI · CHẨN ĐOÁN',
-      '━━━━━━━━━━━━━━━',
+      '🤖 UBM SUPPORT · CHẨN ĐOÁN AI',
+      UI_DIVIDER,
       '',
       String(diagnosis.reply || '').trim() || 'Mình đã ghi nhận nội dung bạn gửi.',
       '',
-      '━━━━━━━━━━━━━━━',
+      UI_DIVIDER,
       '💡 AI chẩn đoán sơ bộ — Admin sẽ kiểm tra trước khi sửa.',
     ].join('\n'), { parseMode: '' });
 
@@ -1629,11 +1800,14 @@ export class SupportBotService {
         ? `\n\n<b>Bạn bổ sung giúp mình</b>\n${diagnosis.requested_info.slice(0, 2).map(item => `• ${escapeHtml(item)}`).join('\n')}`
         : '';
       await sendMessage(chatId, [
-        uiHeader('📎 <b>Cần thêm thông tin</b>', 'Bạn gửi thêm để AI chẩn đoán chính xác hơn'),
+        uiHeader('📎 <b>CẦN THÊM THÔNG TIN</b>', 'Bạn gửi thêm để AI chẩn đoán chính xác hơn'),
         '',
-        '• Gửi thêm <b>ảnh chụp màn hình</b>',
-        '• Mô tả thao tác đang làm khi lỗi',
+        uiBullets([
+          'Gửi thêm <b>ảnh chụp màn hình</b>',
+          'Mô tả thao tác đang làm khi lỗi',
+        ]),
         questions,
+        '',
         uiTip('Khi đã đủ thông tin, gõ /gui hoặc bấm nút bên dưới để chuyển Admin.'),
       ].filter(Boolean).join('\n'), {
         replyMarkup: {
@@ -1653,9 +1827,9 @@ export class SupportBotService {
     const identity = this.identityOf(session);
     if (!identity) {
       await sendMessage(chatId, [
-        uiHeader('⌛ <b>Phiên đã hết</b>'),
+        uiHeader('⌛ <b>PHIÊN ĐÃ HẾT</b>', 'Phiên xác minh không còn hiệu lực'),
         '',
-        'Phiên xác minh không còn hiệu lực. Bạn bắt đầu lại nhé.',
+        'Bạn bắt đầu lại nhé.',
       ].join('\n'), {
         replyMarkup: { inline_keyboard: [[uiButton('🚀 Bắt đầu lại', 'flow:new')]] },
       });
@@ -1666,7 +1840,7 @@ export class SupportBotService {
     const diagnosis = (session.data.last_diagnosis || {}) as SupportDiagnosisRecord;
     if (!messages.length) {
       await sendMessage(chatId, [
-        uiHeader('📭 <b>Chưa có nội dung để gửi</b>'),
+        uiHeader('📭 <b>CHƯA CÓ NỘI DUNG</b>', 'Chưa thể chuyển Admin'),
         '',
         'Bạn mô tả lỗi hoặc gửi ảnh chụp màn hình trước nhé.',
       ].join('\n'), {
@@ -1713,16 +1887,19 @@ export class SupportBotService {
 
     const groupTicket = isGroupChat(String(session.data.chat_type || 'private'));
     await sendMessage(chatId, [
-      uiHeader('📨 <b>Đã gửi Admin xử lý</b>', groupTicket ? undefined : 'Yêu cầu của bạn đã được ghi nhận'),
+      uiHeader('📨 <b>ĐÃ GỬI ADMIN</b>', groupTicket ? 'Yêu cầu đang chờ Admin duyệt' : 'Yêu cầu của bạn đã được ghi nhận'),
       '',
       ...(groupTicket ? [this.mentionOf(String(session.data.telegram_user_id || ''), String(session.data.sender_name || '')), ''] : []),
-      `🎫 <b>Mã yêu cầu</b>\n<code>${escapeHtml(ticketId)}</code>`,
-      `🕒 ${escapeHtml(formatTime(ticket.created_at))}`,
-      `🖼 Ảnh đính kèm · <b>${attachments.length}</b>`,
-      `💬 Hội thoại · <b>${messages.length}</b> lượt`,
-      forced ? '' : '✅ Mình đã tổng hợp nội dung và ảnh chụp.',
+      uiCard([
+        uiChip('info', 'Đang chờ Admin duyệt'),
+        `🎫 <b>Mã yêu cầu</b>\n<code>${escapeHtml(ticketId)}</code>`,
+        `🕒 ${escapeHtml(formatTime(ticket.created_at))}`,
+        `🖼 Ảnh đính kèm · <b>${attachments.length}</b>`,
+        `💬 Hội thoại · <b>${messages.length}</b> lượt`,
+      ]),
       '',
       uiSteps(3, 3, 'Đã chuyển Admin'),
+      forced ? '' : '✅ Mình đã tổng hợp nội dung và ảnh chụp.',
       uiTip('Admin sẽ xem và quyết định sửa/deploy. Theo dõi bằng /trangthai.'),
     ].filter(Boolean).join('\n'), {
       replyMarkup: {
@@ -1748,21 +1925,25 @@ export class SupportBotService {
     }
     const ai = ticket.ai || {};
     const header = [
-      uiHeader('🚨 <b>Sự cố mới cần duyệt</b>', ticket.ticket_id),
+      uiHeader('🚨 <b>SỰ CỐ MỚI CẦN DUYỆT</b>', `Mã · <code>${escapeHtml(ticket.ticket_id)}</code>`),
       '',
-      `👤 <b>${escapeHtml(ticket.requester_name || 'Người báo')}</b>`,
-      requesterKindLabel(ticket),
-      ticket.requester_phone ? `📞 ${escapeHtml(maskPhone(ticket.requester_phone))}` : '',
-      `🏷 ${escapeHtml(ai.suspected_area || 'UNKNOWN')} · ${severityLabel(ai.severity)}`,
-      `🕒 ${escapeHtml(formatTime(ticket.created_at))}`,
-      `🖼 ${ticket.attachments.length} ảnh · 💬 ${ticket.messages.length} lượt`,
+      uiCard([
+        severityLabel(ai.severity),
+        `👤 <b>${escapeHtml(ticket.requester_name || 'Người báo')}</b>`,
+        requesterKindLabel(ticket),
+        ticket.requester_phone ? `📞 ${escapeHtml(maskPhone(ticket.requester_phone))}` : '',
+        `🏷 ${escapeHtml(ai.suspected_area || 'UNKNOWN')}`,
+        `🕒 ${escapeHtml(formatTime(ticket.created_at))}`,
+        `🖼 ${ticket.attachments.length} ảnh · 💬 ${ticket.messages.length} lượt`,
+      ]),
       '',
-      `📝 <b>${escapeHtml(ai.title || ticket.title)}</b>`,
+      uiSection(`📝 ${escapeHtml(ai.title || ticket.title)}`),
       escapeHtml(String(ai.summary || ticket.description || '').slice(0, 1200)),
       ai.root_cause_hypothesis ? `\n🔎 <b>Nguyên nhân khả nghi</b>\n${escapeHtml(String(ai.root_cause_hypothesis).slice(0, 900))}` : '',
       Array.isArray(ai.fix_plan) && ai.fix_plan.length
-        ? `\n🛠 <b>Hướng sửa đề xuất</b>\n${ai.fix_plan.slice(0, 6).map((step, i) => `${i + 1}. ${escapeHtml(step)}`).join('\n')}`
+        ? `\n🛠 <b>Hướng sửa đề xuất</b>\n${uiNumbered(ai.fix_plan.slice(0, 6).map((step: string) => escapeHtml(step)))}`
         : '',
+      '',
       uiTip('AI chỉ đề xuất. Admin duyệt mới tạo nhánh + PR, không tự sửa production.'),
     ].filter(Boolean).join('\n');
 
@@ -1793,7 +1974,7 @@ export class SupportBotService {
     const ticket = await getTicket(ticketId);
     if (!ticket) {
       await sendMessage(chatId, [
-        uiHeader('🔎 <b>Không tìm thấy ticket</b>'),
+        uiHeader('🔎 <b>KHÔNG TÌM THẤY TICKET</b>'),
         '',
         `Mã: <code>${escapeHtml(ticketId)}</code>`,
       ].join('\n'), {
@@ -1803,19 +1984,21 @@ export class SupportBotService {
     }
     const ai = ticket.ai || {};
     const lines = [
-      uiHeader('🎫 <b>Theo dõi ticket</b>', ticket.ticket_id),
+      uiHeader('🎫 <b>THEO DÕI TICKET</b>', `Mã · <code>${escapeHtml(ticket.ticket_id)}</code>`),
       '',
-      `📌 <b>Trạng thái</b> · ${escapeHtml(this.statusLabel(ticket.status))}`,
-      `👤 ${requesterKindLabel(ticket)}`,
-      `🏷 ${escapeHtml(ai.suspected_area || 'UNKNOWN')} · ${severityLabel(ai.severity)}`,
-      `🕒 <b>Cập nhật</b> · ${escapeHtml(formatTime(ticket.updated_at))}`,
+      uiCard([
+        `📌 ${this.statusChip(ticket.status)}`,
+        `👤 ${requesterKindLabel(ticket)}`,
+        `🏷 ${escapeHtml(ai.suspected_area || 'UNKNOWN')} · ${severityLabel(ai.severity)}`,
+        `🕒 <b>Cập nhật</b> · ${escapeHtml(formatTime(ticket.updated_at))}`,
+      ]),
       '',
-      `📝 ${escapeHtml(ai.title || ticket.title)}`,
+      `📝 <b>${escapeHtml(ai.title || ticket.title)}</b>`,
       ticket.github_pr_url ? `\n🔗 <b>Pull Request</b>\n${escapeHtml(ticket.github_pr_url)}` : '',
       ticket.github_error ? `\n⚠️ <b>Lỗi GitHub</b> · ${escapeHtml(ticket.github_error)}` : '',
     ].filter(Boolean);
     const buttons: any[][] = [
-      [uiButton('🔄 Cập nhật', `ticket:status:${ticket.ticket_id}`)],
+      [uiButton('🔄 Làm mới', `ticket:status:${ticket.ticket_id}`)],
     ];
     if (ticket.github_pr_url) {
       buttons.push([{ text: '🔗 Mở Pull Request', url: ticket.github_pr_url }]);
@@ -1830,7 +2013,7 @@ export class SupportBotService {
     const ticket = await getTicket(ticketId);
     if (!ticket) {
       await sendMessage(chatId, [
-        uiHeader('🔎 <b>Không tìm thấy ticket</b>'),
+        uiHeader('🔎 <b>KHÔNG TÌM THẤY TICKET</b>'),
         '',
         `Mã: <code>${escapeHtml(ticketId)}</code>`,
       ].join('\n'));
@@ -1838,23 +2021,27 @@ export class SupportBotService {
     }
     const ai = ticket.ai || {};
     const lines = [
-      uiHeader('📄 <b>Chi tiết sự cố</b>', ticket.ticket_id),
+      uiHeader('📄 <b>CHI TIẾT SỰ CỐ</b>', `Mã · <code>${escapeHtml(ticket.ticket_id)}</code>`),
       '',
-      `📌 <b>Trạng thái</b> · ${escapeHtml(this.statusLabel(ticket.status))}`,
-      `👤 ${requesterKindLabel(ticket)}`,
-      ticket.requester_name ? `🙍 Người báo · <b>${escapeHtml(ticket.requester_name)}</b>` : '',
-      `🏷 ${escapeHtml(ai.suspected_area || 'UNKNOWN')} · ${severityLabel(ai.severity)}`,
-      `🕒 ${escapeHtml(formatTime(ticket.created_at))}`,
+      uiCard([
+        `📌 ${this.statusChip(ticket.status)}`,
+        `👤 ${requesterKindLabel(ticket)}`,
+        ticket.requester_name ? `🙍 Người báo · <b>${escapeHtml(ticket.requester_name)}</b>` : '',
+        `🏷 ${escapeHtml(ai.suspected_area || 'UNKNOWN')} · ${severityLabel(ai.severity)}`,
+        `🕒 ${escapeHtml(formatTime(ticket.created_at))}`,
+        `🖼 ${ticket.attachments.length} ảnh · 💬 ${ticket.messages.length} lượt`,
+      ]),
       '',
-      `📝 <b>${escapeHtml(ai.title || ticket.title)}</b>`,
+      uiSection(`📝 ${escapeHtml(ai.title || ticket.title)}`),
       escapeHtml(String(ai.summary || ticket.description || '')),
       ai.root_cause_hypothesis ? `\n🔎 <b>Nguyên nhân khả nghi</b>\n${escapeHtml(String(ai.root_cause_hypothesis))}` : '',
       Array.isArray(ai.fix_plan) && ai.fix_plan.length
-        ? `\n🛠 <b>Hướng sửa</b>\n${ai.fix_plan.map((step, i) => `${i + 1}. ${escapeHtml(step)}`).join('\n')}`
+        ? `\n🛠 <b>Hướng sửa</b>\n${uiNumbered(ai.fix_plan.map((step: string) => escapeHtml(step)))}`
         : '',
       ticket.github_pr_url ? `\n🔗 <b>Pull Request</b>\n${escapeHtml(ticket.github_pr_url)}` : '',
       ticket.github_error ? `\n⚠️ <b>Lỗi GitHub</b> · ${escapeHtml(ticket.github_error)}` : '',
-      uiTip(`🖼 ${ticket.attachments.length} ảnh · 💬 ${ticket.messages.length} lượt hội thoại`),
+      '',
+      uiTip('Admin duyệt mới tạo nhánh + PR. AI không tự sửa production.'),
     ].filter(Boolean);
     await sendMessage(chatId, lines.join('\n'), {
       replyMarkup: {
@@ -1894,6 +2081,18 @@ export class SupportBotService {
       case 'REJECTED': return '❌ Đã từ chối';
       case 'CLOSED': return '📁 Đã đóng';
       default: return '🆕 Mới';
+    }
+  }
+
+  /** Nhãn trạng thái có màu, dùng trong các thẻ thông tin. */
+  private statusChip(status: string): string {
+    switch (String(status || '').toUpperCase()) {
+      case 'AWAITING_ADMIN': return uiChip('warn', 'Chờ Admin duyệt');
+      case 'APPROVED': return uiChip('ok', 'Admin đã duyệt');
+      case 'PR_CREATED': return uiChip('ok', 'Đã tạo Pull Request');
+      case 'REJECTED': return uiChip('bad', 'Đã từ chối');
+      case 'CLOSED': return uiChip('info', 'Đã đóng');
+      default: return uiChip('info', 'Mới');
     }
   }
 
@@ -1973,12 +2172,14 @@ export class SupportBotService {
     }
 
     await this.notifyRequester(updated, [
-      uiHeader('✅ <b>Yêu cầu đã được duyệt</b>', updated.ticket_id),
+      uiHeader('✅ <b>YÊU CẦU ĐÃ ĐƯỢC DUYỆT</b>', `Mã · <code>${escapeHtml(updated.ticket_id)}</code>`),
       '',
-      'Admin đã phê duyệt báo lỗi của bạn.',
-      updated.github_pr_url
-        ? `🔗 <b>Pull Request</b>\n${escapeHtml(updated.github_pr_url)}`
-        : '🛠 Admin sẽ xử lý và cập nhật tiếp.',
+      uiCard([
+        uiChip('ok', 'Admin đã phê duyệt'),
+        updated.github_pr_url
+          ? `🔗 ${escapeHtml(updated.github_pr_url)}`
+          : '🛠 Admin sẽ xử lý và cập nhật tiếp.',
+      ]),
       '',
       'Cảm ơn bạn đã báo lỗi!',
     ].join('\n'), {
@@ -2011,10 +2212,12 @@ export class SupportBotService {
     if (!updated) throw new Error('Không cập nhật được yêu cầu');
 
     await this.notifyRequester(updated, [
-      uiHeader('ℹ️ <b>Yêu cầu chưa được duyệt</b>', updated.ticket_id),
+      uiHeader('ℹ️ <b>YÊU CẦU CHƯA ĐƯỢC DUYỆT</b>', `Mã · <code>${escapeHtml(updated.ticket_id)}</code>`),
       '',
-      'Admin chưa duyệt sửa/deploy cho yêu cầu này.',
-      reason ? `📝 <b>Lý do</b> · ${escapeHtml(reason)}` : '',
+      uiCard([
+        uiChip('bad', 'Chưa duyệt sửa/deploy'),
+        reason ? `📝 Lý do · ${escapeHtml(reason)}` : '',
+      ]),
       '',
       'Nếu cần hỗ trợ thêm, bạn gửi yêu cầu mới nhé.',
     ].filter(Boolean).join('\n'), {
@@ -2079,7 +2282,14 @@ export class SupportBotService {
     let sent = 0;
     let failed = 0;
     for (const id of ids) {
-      const result = await sendMessage(id, '✅ Bot hỗ trợ sự cố UBM đã kết nối. Bạn sẽ nhận thông báo khi có người báo lỗi.');
+      const result = await sendMessage(id, [
+        uiHeader('✅ <b>KẾT NỐI THÀNH CÔNG</b>', 'Bot hỗ trợ sự cố UBM đã sẵn sàng'),
+        '',
+        uiCard([
+          uiChip('ok', 'Đang hoạt động'),
+          'Bạn sẽ nhận thông báo khi có người báo lỗi.',
+        ]),
+      ].join('\n'));
       if (result.ok) sent += 1; else failed += 1;
     }
     return { sent, failed };
