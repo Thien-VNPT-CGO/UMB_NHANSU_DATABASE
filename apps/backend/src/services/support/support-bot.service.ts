@@ -72,6 +72,7 @@ import {
   getHrFeedChatId,
   getHrFeedStats,
   isHrFeedEnabled,
+  notifyHrFeed,
   sendHrFeedTest,
 } from './hr-feed.service.js';
 import {
@@ -96,6 +97,16 @@ import {
   type EmployeeLike,
   type PayrollAutoApproveSummary,
 } from './adjustment-notify.js';
+import {
+  buildOpsSystemPrompt,
+  createOpsExecutor,
+  formatDateVn,
+  isOpsAssistantRole,
+  looksLikeBugReport,
+  looksLikeOpsRequest,
+  runOpsAgent,
+  todayVnDate,
+} from './ops-assistant.js';
 
 const MAX_PHOTOS_PER_TICKET = 6;
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -106,6 +117,14 @@ interface SupportBotDeps {
   employeesService: {
     listEmployees: () => Promise<any[]>;
     getEmployee: (id: string) => Promise<any>;
+    /** Trợ lý vận hành: đọc danh sách ứng viên và đặt lịch phỏng vấn. */
+    listCandidates?: () => Promise<any[]>;
+    scheduleInterview?: (
+      submissionId: string,
+      interviewDate: string,
+      timeSlot: string,
+      interviewerId: string,
+    ) => Promise<any>;
   };
   getIo?: () => any;
   attachmentDir?: string;
@@ -445,6 +464,8 @@ export class SupportBotService {
       const results = await Promise.all([
         setMyCommands([
           { command: 'start', description: 'Bắt đầu báo lỗi' },
+          { command: 'hoi', description: 'Hỏi trợ lý vận hành (ứng viên, lịch PV)' },
+          { command: 'baoloi', description: 'Báo lỗi phần mềm' },
           { command: 'gui', description: 'Gửi Admin ngay' },
           { command: 'trangthai', description: 'Xem ticket gần nhất' },
           { command: 'kenh', description: 'Trạng thái kênh thông báo HR' },
@@ -720,8 +741,15 @@ export class SupportBotService {
           'Bấm <b>Gửi Admin</b> hoặc gõ /gui',
         ]),
         '',
+        uiSection('Trợ lý vận hành (sau khi xác minh)'),
+        'Hỏi tự nhiên về <b>ứng viên</b>, <b>điểm AI</b>, <b>lịch phỏng vấn</b>.',
+        'Ví dụ: <i>“Bao nhiêu ứng viên đăng ký hôm nay có điểm 10/14?”</i>',
+        'Đặt lịch: <i>“Đặt lịch PV cho UV A ngày 10/12/2026 lúc 14h00”</i>.',
+        '',
         uiSection('Lệnh chính'),
         '/start — Bắt đầu lại',
+        '/hoi &lt;câu hỏi&gt; — Hỏi trợ lý vận hành',
+        '/baoloi — Chuyển sang báo lỗi phần mềm',
         '/gui — Gửi Admin khi đã mô tả xong',
         '/trangthai — Xem ticket gần nhất',
         '/huy — Hủy phiên hiện tại',
@@ -837,6 +865,147 @@ export class SupportBotService {
     ].join('\n'), {
       replyMarkup: { inline_keyboard: [[uiButton('🚀 Bắt đầu lại', 'flow:new')]] },
     });
+  }
+
+  /**
+   * Trợ lý vận hành trong nhóm Nội bộ: HR/Admin/Giám đốc hỏi dữ liệu tuyển dụng
+   * hoặc yêu cầu đặt lịch phỏng vấn bằng ngôn ngữ tự nhiên.
+   *
+   * Trả `true` khi đã xử lý (không chạy tiếp luồng báo lỗi).
+   * Mặc định chỉ nhận tin được gọi tên/reply bot hoặc có từ khóa tuyển dụng,
+   * để không chen ngang các tin báo lỗi phần mềm thông thường.
+   */
+  private async handleOpsAssistant(
+    session: SupportSession,
+    chatId: string,
+    text: string,
+    message: any,
+    force = false,
+  ): Promise<boolean> {
+    const userText = String(text || '').trim();
+    if (!userText) return false;
+
+    const identity = this.identityOf(session);
+    if (!identity || identity.kind !== 'PRIVILEGED') return false;
+    if (!isOpsAssistantRole(identity.role)) return false;
+
+    // Đang mô tả một ticket thật -> không chen ngang.
+    const messages = Array.isArray(session.data.messages) ? session.data.messages as SupportMessage[] : [];
+    const inTicket = session.state === 'IN_CONVERSATION'
+      || (session.state === 'AWAIT_DESCRIPTION' && messages.length > 0);
+    if (inTicket && !force) return false;
+
+    // Câu hỏi nối tiếp ngay sau một lượt trợ lý vận hành (VD "còn ngày 5/12?")
+    // vẫn được xử lý tiếp, trừ khi người dùng chuyển sang báo lỗi phần mềm.
+    const opsLastAt = Number(session.data.ops_last_at || 0);
+    const hasOpsContext = Array.isArray(session.data.ops_history)
+      && session.data.ops_history.length > 0
+      && opsLastAt > 0
+      && Date.now() - opsLastAt < 2 * 3_600_000;
+    const continueOps = hasOpsContext && !looksLikeBugReport(userText);
+    if (!force && !isBotAddressed(message) && !looksLikeOpsRequest(userText) && !continueOps) return false;
+
+    const listCandidates = this.employeesService.listCandidates;
+    const scheduleInterview = this.employeesService.scheduleInterview;
+    if (!listCandidates || !scheduleInterview) return false;
+
+    if (!isAiConfigured()) {
+      await sendMessage(chatId, [
+        uiHeader('🤖 <b>TRỢ LÝ VẬN HÀNH</b>', 'Chưa cấu hình AI'),
+        '',
+        uiCard(['Trợ lý AI chưa được cấu hình trên hệ thống. Vui lòng báo Admin bổ sung OPENAI_API_KEY.']),
+      ].join('\n'));
+      return true;
+    }
+
+    const todayVn = todayVnDate();
+    const requesterName = String(session.data.sender_name || identity.full_name || roleLabel(identity.role));
+    const executor = createOpsExecutor({
+      employeesService: {
+        listCandidates: () => listCandidates.call(this.employeesService),
+        scheduleInterview: (submissionId, interviewDate, timeSlot, interviewerId) =>
+          scheduleInterview.call(this.employeesService, submissionId, interviewDate, timeSlot, interviewerId),
+      },
+      context: {
+        role: identity.role,
+        requesterName,
+        telegramUserId: String(session.data.telegram_user_id || ''),
+        todayVn,
+      },
+      onScheduled: ({ candidate, date, time }) => {
+        try {
+          this.emitUpdate('candidates', {
+            action: 'schedule-interview',
+            id: candidate?.submission_id,
+            source: 'telegram-ops',
+          });
+          notifyHrFeed({
+            category: 'INTERVIEW',
+            title: 'Lịch phỏng vấn mới (HR đặt qua Telegram)',
+            person: {
+              name: candidate?.full_name,
+              code: candidate?.phone_normalized || candidate?.phone,
+              branch: candidate?.branch_name || candidate?.preferred_branch_id,
+            },
+            lines: [
+              `📅 Ngày: ${formatDateVn(date)}`,
+              `🕘 Giờ: ${time}`,
+              candidate?.apply_position ? `💼 Vị trí: ${candidate.apply_position}` : '',
+            ],
+            dedupeKey: `interview:${candidate?.submission_id || ''}:${date}:${time}`,
+          });
+        } catch { /* realtime/kênh thông báo là best-effort */ }
+      },
+    });
+
+    const history = Array.isArray(session.data.ops_history)
+      ? (session.data.ops_history as Array<{ role: 'user' | 'assistant'; content: string }>)
+      : [];
+    const systemPrompt = buildOpsSystemPrompt({
+      role: identity.role,
+      requesterName,
+      telegramUserId: String(session.data.telegram_user_id || ''),
+      todayVn,
+    });
+
+    await sendChatAction(chatId, 'typing').catch(() => undefined);
+    let result: Awaited<ReturnType<typeof runOpsAgent>>;
+    try {
+      result = await runOpsAgent({
+        systemPrompt,
+        history,
+        userText,
+        runTool: executor,
+      });
+    } catch (err: any) {
+      recordSupportError({ source: 'support.ops-assistant', message: err?.message || err });
+      console.error('[support-bot] Ops AI error:', err?.message || err);
+      await sendMessage(chatId, [
+        uiHeader('🤖 <b>TRỢ LÝ VẬN HÀNH</b>', 'Tạm thời chưa xử lý được'),
+        '',
+        uiCard(['Trợ lý AI đang bận. Bạn thử lại sau ít phút hoặc báo Admin kiểm tra cấu hình AI.']),
+      ].join('\n'));
+      return true;
+    }
+
+    session.data.ops_history = [
+      ...history,
+      { role: 'user', content: userText.slice(0, 2000) },
+      { role: 'assistant', content: String(result.reply || '').slice(0, 4000) },
+    ].slice(-12);
+    session.data.ops_last_at = Date.now();
+    await this.save(session);
+
+    await sendMessage(chatId, [
+      uiHeader('🤖 <b>TRỢ LÝ VẬN HÀNH</b>', 'Tra cứu tuyển dụng · Đặt lịch phỏng vấn'),
+      '',
+      escapeHtml(result.reply),
+      result.actions.length ? '' : null,
+      result.actions.length
+        ? uiTip('Lịch phỏng vấn vừa được cập nhật vào hệ thống.')
+        : null,
+    ].filter(Boolean).join('\n'));
+    return true;
   }
 
   private async handleMessage(message: any): Promise<void> {
@@ -978,6 +1147,68 @@ export class SupportBotService {
         await this.sendStatusCard(chatId, ticketId);
         return;
       }
+      // Hỏi trợ lý vận hành (ứng viên, lịch PV...) — buộc chạy kể cả khi
+      // câu hỏi không chứa từ khóa nhận diện.
+      if (command === '/hoi' || command === '/ask' || command === '/hoiuv') {
+        const question = text.replace(/^\/\S+\s*/, '').trim();
+        if (!question) {
+          await sendMessage(chatId, [
+            uiHeader('🤖 <b>HỎI TRỢ LÝ VẬN HÀNH</b>', 'Ví dụ cách dùng'),
+            '',
+            uiBullets([
+              '/hoi bao nhiêu ứng viên đăng ký hôm nay?',
+              '/hoi đặt lịch PV cho UV A ngày 10/12/2026 lúc 14h00',
+              '/hoi lịch phỏng vấn ngày 10/12',
+            ]),
+            '',
+            uiTip('Chỉ Admin · HR · Giám đốc đã xác minh PIN mới dùng được.'),
+          ].join('\n'));
+          return;
+        }
+        const handled = await this.handleOpsAssistant(session, chatId, question, message, true);
+        if (!handled) {
+          await sendMessage(chatId, [
+            uiHeader('🔒 <b>CẦN XÁC MINH NỘI BỘ</b>', 'Trợ lý vận hành dành cho Admin · HR · Giám đốc'),
+            '',
+            'Bấm nút bên dưới để xác minh chức vụ và mã PIN trước khi hỏi dữ liệu tuyển dụng.',
+          ].join('\n'), {
+            replyMarkup: { inline_keyboard: [[uiButton('🛡 Xác minh nội bộ', 'id:privileged')]] },
+          });
+        }
+        return;
+      }
+      // Chuyển sang luồng báo lỗi phần mềm (kể cả khi câu vừa gửi trông giống
+      // câu hỏi tuyển dụng).
+      if (command === '/baoloi' || command === '/su co' || command === '/suco') {
+        const identity = this.identityOf(session);
+        if (!identity) {
+          await sendMessage(chatId, [
+            uiHeader('🔒 <b>CẦN XÁC MINH DANH TÍNH</b>', 'Trước khi báo lỗi'),
+            '',
+            'Bấm nút bên dưới để xác minh, sau đó mô tả sự cố.',
+          ].join('\n'), {
+            replyMarkup: { inline_keyboard: [[uiButton('🛡 Xác minh nội bộ', 'id:privileged')]] },
+          });
+          return;
+        }
+        session.state = 'AWAIT_DESCRIPTION';
+        session.data.messages = [];
+        session.data.attachments = [];
+        session.data.user_turns = 0;
+        session.data.draft_id = ticketCode();
+        session.data.ops_history = [];
+        session.data.ops_last_at = 0;
+        await this.save(session);
+        await sendMessage(chatId, [
+          uiHeader('🛠 <b>BÁO LỖI PHẦN MỀM</b>', 'Mô tả sự cố bạn đang gặp'),
+          '',
+          'Bạn gửi mô tả lỗi, kèm <b>ảnh chụp màn hình</b> nếu có.',
+          'Khi đã đủ thông tin, gõ /gui để chuyển Admin duyệt.',
+        ].join('\n'), {
+          replyMarkup: { inline_keyboard: [[uiButton('✖️ Hủy', 'flow:cancel')]] },
+        });
+        return;
+      }
       await sendMessage(chatId, [
         uiHeader('❔ <b>LỆNH CHƯA HỖ TRỢ</b>'),
         '',
@@ -1001,6 +1232,18 @@ export class SupportBotService {
     if (session.state === 'AWAIT_ADJUSTMENT_REJECT_REASON') {
       await this.handleAdjustmentRejectReason(session, chatId, text);
       return;
+    }
+
+    // Nhóm Nội bộ: HR/Admin/Giám đốc hỏi dữ liệu tuyển dụng hoặc đặt lịch PV
+    // bằng ngôn ngữ tự nhiên. Ảnh được nhường cho luồng báo lỗi (bằng chứng).
+    // Chỉ chạy ở trạng thái hội thoại thường, không chen vào lúc chờ PIN/lý do.
+    const opsEligibleState = session.state === 'IDLE'
+      || session.state === 'DONE'
+      || session.state === 'AWAIT_DESCRIPTION'
+      || session.state === 'IN_CONVERSATION';
+    if (group && isInternalGroup(chatId) && !photos.length && opsEligibleState) {
+      const handled = await this.handleOpsAssistant(session, chatId, text, message);
+      if (handled) return;
     }
 
     if (session.state === 'IDLE' || session.state === 'DONE') {

@@ -166,6 +166,14 @@ function buildImagePart(image: SupportAiImage) {
   };
 }
 
+/**
+ * Gọi chat/completions thô (dùng cho trợ lý vận hành có tool calling).
+ * Trả nguyên payload của nhà cung cấp để caller đọc `tool_calls`.
+ */
+export async function chatCompletionRaw(body: Record<string, unknown>): Promise<any> {
+  return callChatCompletions(body);
+}
+
 async function callChatCompletions(body: Record<string, unknown>): Promise<any> {
   const key = getAiKey();
   if (!key) throw new Error('AI_NOT_CONFIGURED');

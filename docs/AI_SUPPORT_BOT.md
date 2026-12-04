@@ -148,6 +148,22 @@ Trong nhóm này bot hoạt động khác nhóm hỗ trợ thường:
 - Bot gửi một thẻ tóm tắt kỳ lương (số phiếu, số phiếu tự ký, tổng thực lãnh) vào nhóm Nội bộ. Nhiều lần ký/phát hành liên tiếp được gộp trong 4 giây để không spam.
 - Cấu hình chữ ký mẫu tại **Cổng Kế toán → Chữ ký mẫu** (mục Giám đốc). Nếu chưa có ảnh mẫu, hệ thống vẫn gắn chữ ký tên để không chặn luồng phát hành.
 
+#### Trợ lý vận hành: hỏi đáp & đặt lịch phỏng vấn
+
+Sau khi xác minh PIN, **Admin / HR / Giám đốc** có thể hỏi hoặc ra lệnh cho trợ lý AI ngay trong nhóm Nội bộ bằng ngôn ngữ tự nhiên:
+
+- **Hỏi dữ liệu tuyển dụng** — bot dùng tool calling để tra cứu thật, không bịa số:
+  - *“Bao nhiêu ứng viên mới đăng ký ngày 4/12 có điểm 10/14?”*
+  - *“Liệt kê ứng viên đăng ký hôm nay”*, *“Lịch phỏng vấn ngày 10/12”*, *“Xem chi tiết UV Nguyễn Văn A”*.
+  - Câu trả lời gồm tổng số, họ tên, điểm AI `x/14`, ngày đăng ký, chi nhánh/vị trí, trạng thái và lịch PV.
+- **Đặt lịch phỏng vấn** — chỉ **HR / Admin** được phép ghi:
+  - *“Đặt lịch PV cho UV Nguyễn Văn A ngày 10/12/2026 lúc 14h00”*.
+  - Bot kiểm tra khung 30 phút, giờ hành chính `08:00–16:30`, trùng lịch, ứng viên bị loại/đã phỏng vấn; đặt thành công thì báo lại trong nhóm, phát realtime và gửi thông báo sang kênh vận hành HR.
+- **Kế toán / Giám đốc** chỉ được tra cứu, không được đặt lịch (executor chặn theo chức vụ đã xác minh, không tin lời model).
+- Tin nhắn báo lỗi phần mềm vẫn đi luồng ticket như cũ. Dùng `/baoloi` để chuyển hẳn sang báo lỗi, `/hoi <câu hỏi>` để buộc hỏi trợ lý vận hành.
+- Bot chỉ nhận câu hỏi tuyển dụng khi tin nhắn được reply/@mention hoặc có từ khóa liên quan (ứng viên, phỏng vấn, đặt lịch, điểm AI…), tránh chen ngang hội thoại thường.
+- Cần cấu hình `OPENAI_API_KEY` + model hỗ trợ function calling (mặc định `gpt-4o`). Nếu proxy không hỗ trợ tools, bot vẫn trả lời nhưng không truy cập được dữ liệu.
+
 ### Kênh thông báo vận hành nhân sự (realtime)
 
 Nhóm `-1005948491887` là **nhóm nhận tin**, không phải nhóm hỗ trợ sự cố. Bot tự gửi thông báo realtime khi hệ thống phát sinh:
