@@ -154,13 +154,27 @@ function getSupportGroupIds(): string[] {
   return splitIds(process.env.SUPPORT_SUPPORT_GROUP_IDS);
 }
 
+/**
+ * Nhóm Nội bộ: chỉ Admin/HR/Kế toán/Giám đốc, bắt buộc xác minh chức vụ + PIN.
+ * Nhân viên thường không được phép báo lỗi trong các nhóm này.
+ */
+function getInternalGroupIds(): string[] {
+  return splitIds(process.env.SUPPORT_INTERNAL_GROUP_IDS);
+}
+
+function isInternalGroup(chatId: string): boolean {
+  return getInternalGroupIds().includes(String(chatId || ''));
+}
+
 function isGroupChat(chatType: string): boolean {
   const type = String(chatType || '').toLowerCase();
   return type === 'group' || type === 'supergroup';
 }
 
 function isAllowedSupportGroup(chatId: string): boolean {
-  return getSupportGroupIds().includes(chatId) || getAdminChatIds().includes(chatId);
+  return getSupportGroupIds().includes(chatId)
+    || getInternalGroupIds().includes(chatId)
+    || getAdminChatIds().includes(chatId);
 }
 
 function isBotAddressed(message: any): boolean {
@@ -307,6 +321,9 @@ export class SupportBotService {
     if (isTelegramConfigured() && getSupportGroupIds().length === 0) {
       console.log('[support-bot] Chưa đặt SUPPORT_SUPPORT_GROUP_IDS — bot chỉ nhận nhóm nằm trong SUPPORT_ADMIN_CHAT_IDS (nếu có).');
     }
+    if (isTelegramConfigured() && getInternalGroupIds().length > 0) {
+      console.log(`[support-bot] Nhóm Nội bộ (chỉ Admin/HR/Kế toán/Giám đốc): ${getInternalGroupIds().join(', ')}`);
+    }
     if (isTelegramConfigured() && getAdminChatIds().some(id => id.startsWith('-')) && getAdminUserIds().length === 0) {
       console.warn('[support-bot] SUPPORT_ADMIN_CHAT_IDS có nhóm nhưng chưa đặt SUPPORT_ADMIN_USER_IDS — chưa ai bấm Duyệt được trong nhóm.');
     }
@@ -357,7 +374,8 @@ export class SupportBotService {
         adminChatIds: getAdminChatIds(),
         adminUserIds: getAdminUserIds(),
         supportGroupIds: getSupportGroupIds(),
-        groupMode: getSupportGroupIds().length > 0 || getAdminChatIds().some(id => id.startsWith('-')),
+        internalGroupIds: getInternalGroupIds(),
+        groupMode: getSupportGroupIds().length > 0 || getInternalGroupIds().length > 0 || getAdminChatIds().some(id => id.startsWith('-')),
       },
       ai: {
         configured: isAiConfigured(),
@@ -454,7 +472,15 @@ export class SupportBotService {
       : '';
   }
 
-  private welcomeKeyboard() {
+  private welcomeKeyboard(internal = false) {
+    if (internal) {
+      return {
+        inline_keyboard: [
+          [uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')],
+          [uiButton('❓ Hướng dẫn', 'help:main'), uiButton('🆔 Chat ID', 'id:chat')],
+        ],
+      };
+    }
     return {
       inline_keyboard: [
         [uiButton('👤 Tôi là nhân viên', 'id:employee')],
@@ -465,21 +491,35 @@ export class SupportBotService {
   }
 
   private async sendWelcome(chatId: string, text?: string, isGroup = false): Promise<void> {
-    const base = text || [
-      uiHeader('👋 <b>Xin chào!</b>', 'Trợ lý sự cố hệ thống · Hoạt động 24/7'),
-      '',
-      '<b>Mình có thể giúp bạn</b>',
-      '📸 Đọc ảnh chụp màn hình lỗi',
-      '🧠 Chẩn đoán nguyên nhân',
-      '🛠 Đề xuất hướng sửa',
-      '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
-      '',
-      '👇 <b>Chọn vai trò để bắt đầu</b>',
-    ].join('\n');
-    const body = isGroup
+    const internal = isInternalGroup(chatId);
+    const base = text || (internal
+      ? [
+        uiHeader('🛡 <b>Nhóm Nội bộ</b>', 'Chỉ dành cho Admin · HR · Kế toán · Giám đốc'),
+        '',
+        '👋 Chào mừng bạn!',
+        '',
+        'Nhóm này chỉ hỗ trợ <b>nội bộ</b>. Để báo lỗi, bạn cần xác minh:',
+        '1️⃣ Chọn chức vụ',
+        '2️⃣ Nhập mã PIN nội bộ',
+        '',
+        '👇 <b>Bấm nút bên dưới để bắt đầu</b>',
+        uiTip('Nhân viên thường vui lòng báo lỗi tại nhóm hỗ trợ chung.'),
+      ].join('\n')
+      : [
+        uiHeader('👋 <b>Xin chào!</b>', 'Trợ lý sự cố hệ thống · Hoạt động 24/7'),
+        '',
+        '<b>Mình có thể giúp bạn</b>',
+        '📸 Đọc ảnh chụp màn hình lỗi',
+        '🧠 Chẩn đoán nguyên nhân',
+        '🛠 Đề xuất hướng sửa',
+        '📨 Chuyển Admin duyệt &amp; tạo Pull Request',
+        '',
+        '👇 <b>Chọn vai trò để bắt đầu</b>',
+      ].join('\n'));
+    const body = isGroup && !internal
       ? `${base}\n\n${uiTip('Bạn đang ở trong nhóm — nội dung và SĐT có thể hiện trước thành viên khác. Cần bảo mật thì nhắn riêng bot.')}`
       : base;
-    await sendMessage(chatId, body, { replyMarkup: this.welcomeKeyboard() });
+    await sendMessage(chatId, body, { replyMarkup: this.welcomeKeyboard(internal) });
   }
 
   private async sendChatInfo(
@@ -503,6 +543,35 @@ export class SupportBotService {
   }
 
   private async sendHelp(chatId: string, isGroup = false): Promise<void> {
+    const internal = isInternalGroup(chatId);
+    if (internal) {
+      await sendMessage(chatId, [
+        uiHeader('❓ <b>Hướng dẫn nhóm Nội bộ</b>', 'Chỉ Admin · HR · Kế toán · Giám đốc'),
+        '',
+        '<b>⚡ Quy trình</b>',
+        '1. Bấm <b>Bắt đầu xác minh nội bộ</b>',
+        '2. Chọn đúng chức vụ',
+        '3. Nhập mã PIN nội bộ',
+        '4. Mô tả sự cố, gửi ảnh nếu có',
+        '5. Gõ /gui hoặc bấm <b>Gửi Admin</b>',
+        '',
+        '<b>Lệnh chính</b>',
+        '/start — Bắt đầu lại',
+        '/gui — Gửi Admin khi đã mô tả xong',
+        '/trangthai — Xem ticket gần nhất',
+        '/huy — Hủy phiên hiện tại',
+        '/id — Lấy Chat ID nhóm &amp; User ID',
+        '',
+        uiTip('🔒 Không chia sẻ mã PIN cho người khác.'),
+      ].join('\n'), {
+        replyMarkup: {
+          inline_keyboard: [
+            [uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')],
+          ],
+        },
+      });
+      return;
+    }
     await sendMessage(chatId, [
       uiHeader('❓ <b>Hướng dẫn sử dụng</b>', 'Mọi thứ bạn cần trong 30 giây'),
       '',
@@ -585,7 +654,7 @@ export class SupportBotService {
     // Nhóm chỉ nằm trong SUPPORT_ADMIN_CHAT_IDS (nhóm điều hành): chỉ trả lời
     // khi được gọi tên, reply bot hoặc đang có phiên dở dang — tránh bot
     // chen ngang mọi tin nhắn trao đổi của Admin.
-    if (group && !getSupportGroupIds().includes(chatId)) {
+    if (group && !getSupportGroupIds().includes(chatId) && !isInternalGroup(chatId)) {
       const active = session.state !== 'IDLE' && session.state !== 'DONE';
       if (!active && !isBotAddressed(message)) return;
     }
@@ -663,7 +732,9 @@ export class SupportBotService {
 
     if (session.state === 'IDLE' || session.state === 'DONE') {
       const identity = this.identityOf(session);
-      if (identity && (text || photos.length)) {
+      const internalGroup = isInternalGroup(chatId);
+      const canReport = identity && (internalGroup ? identity.kind === 'PRIVILEGED' : true);
+      if (canReport && (text || photos.length)) {
         session.state = 'IN_CONVERSATION';
         session.data.messages = [];
         session.data.attachments = [];
@@ -671,6 +742,10 @@ export class SupportBotService {
         session.data.user_turns = 0;
         await this.save(session);
         await this.handleIssueInput(session, chatId, text, photos);
+        return;
+      }
+      if (internalGroup) {
+        await this.sendWelcome(chatId, undefined, group);
         return;
       }
       await this.sendWelcome(chatId, [
@@ -754,7 +829,7 @@ export class SupportBotService {
       '',
       ...(prefix ? [prefix, ''] : []),
       '👇 <b>Chọn đúng chức vụ của bạn</b>',
-      uiTip('Mỗi chức vụ có quyền hạn khác nhau. Chọn sai sẽ không duyệt được yêu cầu.'),
+      uiTip('Sau khi chọn chức vụ, bạn sẽ nhập mã PIN tương ứng.'),
     ].join('\n'), { replyMarkup: { inline_keyboard: rows } });
   }
 
@@ -790,6 +865,17 @@ export class SupportBotService {
     }
 
     if (data === 'id:employee') {
+      if (isInternalGroup(chatId)) {
+        await answerCallbackQuery(callbackId, 'Nhóm Nội bộ chỉ dành cho Admin/HR/Kế toán/Giám đốc');
+        await sendMessage(chatId, [
+          uiHeader('⛔ <b>Không đúng nhóm</b>', 'Nhóm Nội bộ'),
+          '',
+          'Nhóm này chỉ hỗ trợ <b>Admin · HR · Kế toán · Giám đốc</b>.',
+          '',
+          'Nhân viên vui lòng báo lỗi tại nhóm hỗ trợ chung.',
+        ].join('\n'));
+        return;
+      }
       await answerCallbackQuery(callbackId, 'Nhập Mã NV và SĐT để xác minh');
       const session = freshSession(sessionKey);
       session.state = 'AWAIT_EMPLOYEE_CODE';
@@ -1076,12 +1162,12 @@ export class SupportBotService {
       session.state = 'AWAIT_PRIVILEGED_CODE';
       await this.save(session);
       await sendMessage(chatId, [
-        uiHeader('🔑 <b>Mã truy cập nội bộ</b>', 'Bước 2/3 · Xác minh chức vụ'),
+        uiHeader('🔑 <b>Nhập mã PIN nội bộ</b>', 'Bước 2/3 · Xác minh chức vụ'),
         '',
         `Chức vụ: <b>${escapeHtml(roleLabel(role))}</b>`,
         '',
-        'Nhập <b>mã truy cập nội bộ</b> do Admin cấp để tiếp tục.',
-        uiTip('Không chia sẻ mã này cho người khác.'),
+        'Nhập <b>mã PIN</b> tương ứng với chức vụ của bạn.',
+        uiTip('Mỗi chức vụ có mã PIN riêng. Không chia sẻ cho người khác.'),
       ].join('\n'), {
         replyMarkup: { inline_keyboard: [[uiButton('✖️ Hủy', 'flow:cancel')]] },
       });
@@ -1101,9 +1187,9 @@ export class SupportBotService {
         await sendMessage(chatId, [
           uiHeader('🔒 <b>Tạm khóa xác minh</b>'),
           '',
-          'Sai mã truy cập 3 lần.',
+          'Sai mã PIN 3 lần.',
           '',
-          'Vui lòng thử lại sau, hoặc liên hệ Admin để được cấp lại mã.',
+          'Vui lòng thử lại sau, hoặc liên hệ Admin để được cấp lại PIN.',
         ].join('\n'), {
           replyMarkup: { inline_keyboard: [[uiButton('🔄 Thử lại', 'flow:new')]] },
         });
@@ -1111,7 +1197,7 @@ export class SupportBotService {
       }
       await this.save(session);
       await sendMessage(chatId, [
-        uiHeader('⚠️ <b>Mã truy cập chưa đúng</b>'),
+        uiHeader('⚠️ <b>Mã PIN chưa đúng</b>'),
         '',
         'Bạn nhập lại giúp mình.',
         uiTip(`Còn ${3 - attempts} lần thử.`),
@@ -1264,6 +1350,16 @@ export class SupportBotService {
         'Bạn bắt đầu lại để tiếp tục báo lỗi nhé.',
       ].join('\n'), {
         replyMarkup: { inline_keyboard: [[uiButton('🚀 Bắt đầu lại', 'flow:new')]] },
+      });
+      return;
+    }
+    if (isInternalGroup(chatId) && identity.kind !== 'PRIVILEGED') {
+      await sendMessage(chatId, [
+        uiHeader('⛔ <b>Nhóm Nội bộ</b>', 'Chỉ Admin · HR · Kế toán · Giám đốc'),
+        '',
+        'Bạn cần xác minh chức vụ và mã PIN trước khi báo lỗi tại nhóm này.',
+      ].join('\n'), {
+        replyMarkup: { inline_keyboard: [[uiButton('🛡 Bắt đầu xác minh nội bộ', 'id:privileged')]] },
       });
       return;
     }

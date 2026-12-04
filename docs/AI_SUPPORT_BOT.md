@@ -42,18 +42,22 @@ SUPPORT_ADMIN_CHAT_IDS=123456789,987654321
 # SUPPORT_SUPPORT_GROUP_IDS=-1001234567890
 # User ID Telegram của Admin được bấm Duyệt/Từ chối khi dùng trong nhóm:
 # SUPPORT_ADMIN_USER_IDS=123456789,987654321
+# Nhóm Nội bộ: chỉ Admin/HR/Kế toán/Giám đốc, bắt buộc chọn chức vụ + PIN:
+# SUPPORT_INTERNAL_GROUP_IDS=-1001234567890
 
 # --- AI (OpenAI-compatible, cần model đọc ảnh) ---
 OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-4o
 # OPENAI_BASE_URL=https://api.openai.com/v1
 
-# --- Chức vụ nội bộ (khuyến nghị đặt mã) ---
-SUPPORT_PRIVILEGED_ACCESS_CODE=123456
+# --- PIN nội bộ theo chức vụ (đã có mặc định trong code) ---
+# Admin 999999 · HR 393939 · Kế toán 686868 · Giám đốc 898989
+# Chỉ đặt các biến dưới đây nếu muốn đổi PIN mà không sửa code:
 # SUPPORT_ACCESS_CODE_ADMIN=
 # SUPPORT_ACCESS_CODE_HR=
 # SUPPORT_ACCESS_CODE_FINANCE=
 # SUPPORT_ACCESS_CODE_DIRECTOR=
+# SUPPORT_PRIVILEGED_ACCESS_CODE=   # mã chung dự phòng (legacy)
 
 # --- GitHub tạo PR sau khi Admin duyệt ---
 GITHUB_TOKEN=ghp_...
@@ -95,6 +99,22 @@ Lưu ý khi chạy trong nhóm:
 - Nội dung, ảnh và SĐT có thể hiện trước thành viên khác. Bot sẽ cảnh báo và khuyến nghị nhắn riêng nếu cần bảo mật.
 - Chỉ Chat ID nhóm nằm trong danh sách mới được bot phản hồi; nhóm lạ bot im lặng.
 - Nếu muốn tách nhóm Admin duyệt riêng: đặt Chat ID nhóm đó vào `SUPPORT_ADMIN_CHAT_IDS` và User ID Admin vào `SUPPORT_ADMIN_USER_IDS`.
+
+### Nhóm Nội bộ (chỉ Admin/HR/Kế toán/Giám đốc)
+
+Đặt Chat ID nhóm vào `SUPPORT_INTERNAL_GROUP_IDS`:
+
+```env
+SUPPORT_INTERNAL_GROUP_IDS=-1005636670982
+```
+
+Trong nhóm này bot hoạt động khác nhóm hỗ trợ thường:
+
+- Màn hình chào chỉ có nút **Bắt đầu xác minh nội bộ**, không có lựa chọn nhân viên.
+- Người dùng chọn chức vụ rồi nhập **mã PIN** tương ứng.
+- PIN mặc định: **Admin `999999`**, **HR `393939`**, **Kế toán `686868`**, **Giám đốc `898989`**.
+- Có thể đổi PIN bằng `SUPPORT_ACCESS_CODE_ADMIN`, `SUPPORT_ACCESS_CODE_HR`, `SUPPORT_ACCESS_CODE_FINANCE`, `SUPPORT_ACCESS_CODE_DIRECTOR`.
+- Nhân viên thường bấm "nhân viên" hoặc gửi nội dung khi chưa xác minh sẽ bị từ chối và được hướng dẫn sang nhóm hỗ trợ chung.
 
 ### Đăng ký webhook
 

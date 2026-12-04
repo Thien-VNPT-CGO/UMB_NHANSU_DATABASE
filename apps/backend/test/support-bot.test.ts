@@ -66,16 +66,42 @@ test('roleFromLabel: nhận diện chức vụ tiếng Việt', () => {
   assert.equal(roleFromLabel('Nhân viên'), null);
 });
 
-test('verifyPrivilegedRole: bắt buộc mã truy cập khi đã cấu hình', () => {
-  const previous = process.env.SUPPORT_PRIVILEGED_ACCESS_CODE;
-  process.env.SUPPORT_PRIVILEGED_ACCESS_CODE = '246810';
+test('verifyPrivilegedRole: PIN cố định theo từng chức vụ', () => {
+  const keys = [
+    'SUPPORT_ACCESS_CODE_ADMIN',
+    'SUPPORT_ACCESS_CODE_HR',
+    'SUPPORT_ACCESS_CODE_FINANCE',
+    'SUPPORT_ACCESS_CODE_DIRECTOR',
+    'SUPPORT_PRIVILEGED_ACCESS_CODE',
+  ];
+  const previous = new Map(keys.map(key => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
   try {
-    assert.equal(verifyPrivilegedRole('Kế toán', '000000').reason, 'INVALID_ACCESS_CODE');
-    assert.equal(verifyPrivilegedRole('Kế toán', '246810').ok, true);
-    assert.equal(verifyPrivilegedRole('Không rõ', '246810').reason, 'INVALID_ROLE');
+    assert.equal(verifyPrivilegedRole('Admin', '999999').ok, true);
+    assert.equal(verifyPrivilegedRole('HR', '393939').ok, true);
+    assert.equal(verifyPrivilegedRole('Kế toán', '686868').ok, true);
+    assert.equal(verifyPrivilegedRole('Giám đốc', '898989').ok, true);
+    assert.equal(verifyPrivilegedRole('Admin', '000000').reason, 'INVALID_ACCESS_CODE');
+    assert.equal(verifyPrivilegedRole('Kế toán', '246810').reason, 'INVALID_ACCESS_CODE');
+    assert.equal(verifyPrivilegedRole('Không rõ', '999999').reason, 'INVALID_ROLE');
   } finally {
-    if (previous === undefined) delete process.env.SUPPORT_PRIVILEGED_ACCESS_CODE;
-    else process.env.SUPPORT_PRIVILEGED_ACCESS_CODE = previous;
+    for (const key of keys) {
+      const value = previous.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('verifyPrivilegedRole: env riêng ghi đè PIN mặc định', () => {
+  const previous = process.env.SUPPORT_ACCESS_CODE_FINANCE;
+  process.env.SUPPORT_ACCESS_CODE_FINANCE = '135790';
+  try {
+    assert.equal(verifyPrivilegedRole('Kế toán', '135790').ok, true);
+    assert.equal(verifyPrivilegedRole('Kế toán', '686868').reason, 'INVALID_ACCESS_CODE');
+  } finally {
+    if (previous === undefined) delete process.env.SUPPORT_ACCESS_CODE_FINANCE;
+    else process.env.SUPPORT_ACCESS_CODE_FINANCE = previous;
   }
 });
 

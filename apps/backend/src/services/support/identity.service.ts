@@ -114,10 +114,25 @@ export function verifyEmployeeIdentity(
   return { ok: true, employee: matched };
 }
 
-/** Mã truy cập theo chức vụ (tùy chọn). Không đặt => chỉ cần chọn đúng chức vụ. */
+/**
+ * PIN nội bộ cố định theo chức vụ.
+ * Có thể ghi đè bằng biến môi trường SUPPORT_ACCESS_CODE_<ROLE> khi cần đổi gấp
+ * mà không phải build lại code.
+ */
+export const DEFAULT_PRIVILEGED_PINS: Record<PrivilegedRole, string> = {
+  ADMIN: '999999',
+  HR: '393939',
+  FINANCE: '686868',
+  DIRECTOR: '898989',
+};
+
+/** PIN theo chức vụ: env riêng > PIN mặc định > mã truy cập chung (legacy). */
 export function getPrivilegedAccessCode(role: PrivilegedRole): string {
-  const specific = String(process.env[`SUPPORT_ACCESS_CODE_${role}`] || '').trim();
+  const normalized = String(role || '').toUpperCase() as PrivilegedRole;
+  const specific = String(process.env[`SUPPORT_ACCESS_CODE_${normalized}`] || '').trim();
   if (specific) return specific;
+  const fixed = DEFAULT_PRIVILEGED_PINS[normalized];
+  if (fixed) return fixed;
   return String(process.env.SUPPORT_PRIVILEGED_ACCESS_CODE || '').trim();
 }
 
