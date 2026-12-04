@@ -7418,6 +7418,22 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         employeeId,
         requestId,
       });
+      // Kênh Telegram vận hành: nhập tay lượt điểm danh (nếu có).
+      try {
+        const evEmp = employeeId ? await employeesService.getEmployee(employeeId).catch(() => null) : null;
+        const evType = String(req.body.type || 'CHECK_IN').toUpperCase();
+        const evId = (result as any)?.result?.event_id || (result as any)?.event_id || '';
+        notifyHrFeed({
+          category: 'ATTENDANCE',
+          title: evType === 'CHECK_OUT' ? 'Điểm danh ra ca (nhập tay)' : 'Điểm danh vào ca (nhập tay)',
+          person: {
+            name: (evEmp as any)?.full_name,
+            code: (evEmp as any)?.employee_code,
+            branch: (evEmp as any)?.default_branch_id,
+          },
+          dedupeKey: `manual-attendance:${evId || `${employeeId}:${evType}:${String(req.body.clientTime || '').slice(0, 16)}`}`,
+        });
+      } catch { /* non-fatal */ }
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: err.message });

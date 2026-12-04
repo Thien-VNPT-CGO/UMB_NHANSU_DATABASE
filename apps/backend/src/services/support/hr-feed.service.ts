@@ -233,6 +233,7 @@ export function notifyHrFeed(event: HrFeedEvent): void {
     if (dropped) console.warn('[hr-feed] Hàng đợi đầy, bỏ sự kiện cũ:', dropped.event.title);
   }
   queue.push({ event, attempts: 0 });
+  console.log(`[hr-feed] Nhận sự kiện · ${event.category} · ${event.title}`);
   void drain();
 }
 
