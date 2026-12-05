@@ -215,6 +215,16 @@ SUPPORT_AI_REASONING_EFFORT=low                # giảm thinking, phản hồi n
 
 - `SUPPORT_OPS_AI_MODEL` là tuỳ chọn: nếu bỏ trống, trợ lý vận hành dùng chung `SUPPORT_AI_MODEL`. Đo thực tế trên VPS: `gemini-3.5-flash-lite` gọi tool ~3s (Hydrogen ~29s lần đầu), nên tách ra để chat không bị chờ lâu.
 
+**Cảnh báo khi AI hết hạn mức / quá tải:** khi LLM lỗi (quota, 429, 503, timeout, thiếu key), bot gửi cảnh báo vào nhóm để Admin cung cấp API key mới:
+
+```env
+SUPPORT_AI_ALERT_CHAT_ID=-1005636670982       # mặc định: nhóm Nội bộ
+SUPPORT_AI_ALERT_COOLDOWN_MINUTES=30          # chống spam (tối thiểu 5 phút)
+```
+
+- Cảnh báo ghi rõ nguồn (`/hoi` hay `/baoloi`), loại lỗi, model đang dùng, thời điểm và nội dung lỗi; **không in API key**.
+- Chống spam theo từng loại lỗi: tối đa 1 tin / 30 phút. Trong lúc chờ key mới, câu hỏi đơn giản vẫn được trả lời bằng dữ liệu thật.
+
 - Có thể chỉ đặt `GEMINI_API_KEY`; hệ thống tự nhận diện key `AIza…` và dùng base URL + model Gemini mặc định.
 - Bản free tier dùng nội dung gửi lên để cải thiện sản phẩm — nếu cần kín dữ liệu ứng viên thì chuyển sang bản trả phí (Gemini 4 Hydrogen ~$1.50/1M token input).
 - Các nhà cung cấp OpenAI-compatible khác dùng cùng 3 biến (`SUPPORT_AI_BASE_URL` + `SUPPORT_AI_MODEL` + key), ví dụ Groq `https://api.groq.com/openai/v1` với `openai/gpt-oss-120b`.

@@ -9,9 +9,15 @@ import {
   chatWithSupportAi,
   fallbackDiagnosis,
   getAiModel,
+  getOpsAiModel,
   isAiConfigured,
   type SupportAiDiagnosis,
 } from './ai.client.js';
+import {
+  buildAiOutageAlert,
+  classifyAiFailure,
+  shouldSendAiAlert,
+} from './ai-alert.js';
 import {
   createIncidentPullRequest,
   getGithubBaseBranch,
@@ -237,6 +243,40 @@ export function getInternalGroupIds(): string[] {
 
 function isInternalGroup(chatId: string): boolean {
   return getInternalGroupIds().includes(String(chatId || ''));
+}
+
+/**
+ * Nơi nhận cảnh báo khi AI hết hạn mức/quá tải.
+ * Ưu tiên SUPPORT_AI_ALERT_CHAT_ID, sau đó nhóm Nội bộ, cuối cùng là Admin.
+ */
+export function getAiAlertChatIds(): string[] {
+  const explicit = splitIds(process.env.SUPPORT_AI_ALERT_CHAT_ID);
+  if (explicit.length) return explicit;
+  const internal = getInternalGroupIds();
+  if (internal.length) return internal;
+  return getAdminChatIds();
+}
+
+/**
+ * Báo vào nhóm để Admin cung cấp API key mới khi AI không dùng được.
+ * Chống spam theo loại lỗi (mặc định 30 phút/lần) và không ném lỗi ra ngoài.
+ */
+async function notifyAiOutage(input: { source: 'OPS' | 'TICKET'; error: unknown }): Promise<void> {
+  try {
+    if (!isTelegramConfigured()) return;
+    const kind = classifyAiFailure(input.error);
+    if (!shouldSendAiAlert(kind)) return;
+    const text = buildAiOutageAlert({
+      kind,
+      error: input.error,
+      source: input.source,
+      model: getAiModel(),
+      opsModel: getOpsAiModel(),
+    });
+    await Promise.allSettled(getAiAlertChatIds().map(id => sendMessage(id, text)));
+  } catch {
+    /* cảnh báo là best-effort, không được làm hỏng luồng chính */
+  }
 }
 
 /**
@@ -1002,8 +1042,10 @@ export class SupportBotService {
       recordSupportError({ source: 'support.ops-assistant', message: err?.message || err });
       console.error('[support-bot] Ops AI error:', err?.message || err);
       const errorText = String(err?.message || err).slice(0, 500);
-      // AI lỗi (hết credits, mất mạng, proxy...) -> vẫn trả lời câu hỏi đơn giản
-      // bằng dữ liệu thật qua tool, không để người dùng bị chặn hoàn toàn.
+      // Báo vào nhóm Nội bộ để Admin cung cấp API key mới (chống spam 30 phút/lần).
+      void notifyAiOutage({ source: 'OPS', error: errorText });
+      // AI lỗi (hết hạn mức, quá tải, mất mạng, proxy...) -> vẫn trả lời câu hỏi
+      // đơn giản bằng dữ liệu thật qua tool, không để người dùng bị chặn hoàn toàn.
       const offline = await tryOfflineOpsReply({ text: userText, todayVn, runTool: executor })
         .catch(() => null);
       if (!offline) {
@@ -1018,9 +1060,12 @@ export class SupportBotService {
           request: userText.slice(0, 2000),
           result: `Lỗi xử lý: ${errorText}`,
         }).catch(() => undefined);
-        const aiHint = /no credits|quota|billing|insufficient/i.test(errorText)
-          ? 'Tài khoản AI đã hết credits. Admin nạp thêm tại platform.openai.com → Billing.'
-          : 'Trợ lý AI đang bận hoặc cấu hình chưa đúng.';
+        const failureKind = classifyAiFailure(errorText);
+        const aiHint = failureKind === 'quota'
+          ? 'Trợ lý AI đã hết hạn mức hoặc bị giới hạn tần suất. Admin đã được thông báo để cập nhật API key/hạn mức.'
+          : failureKind === 'config'
+            ? 'Trợ lý AI chưa được cấu hình đúng. Admin đã được thông báo để kiểm tra API key.'
+            : 'Trợ lý AI đang quá tải hoặc tạm gián đoạn. Admin đã được thông báo để kiểm tra.';
         await sendMessage(chatId, [
           uiHeader('🤖 <b>TRỢ LÝ VẬN HÀNH</b>', 'Tạm thời chưa xử lý được'),
           '',
@@ -2609,6 +2654,7 @@ export class SupportBotService {
       } catch (err: any) {
         recordSupportError({ source: 'support.ai', message: err?.message || err });
         console.error('[support-bot] AI error:', err?.message || err);
+        void notifyAiOutage({ source: 'TICKET', error: err?.message || err });
         diagnosis = fallbackDiagnosis(
           internalGroup
             ? 'Mình đã ghi nhận nội dung bạn gửi, nhưng trợ lý AI đang bận nên chưa phân tích được ngay. Bạn gõ /gui để hệ thống xử lý ngay, hoặc thử lại sau ít phút.'
@@ -2616,6 +2662,7 @@ export class SupportBotService {
         );
       }
     } else {
+      void notifyAiOutage({ source: 'TICKET', error: 'AI_NOT_CONFIGURED' });
       diagnosis = fallbackDiagnosis(
         internalGroup
           ? 'Mình đã ghi nhận nội dung bạn gửi. Hiện trợ lý AI chưa được cấu hình; bạn gõ /gui để hệ thống ghi nhận và xử lý tự động.'
