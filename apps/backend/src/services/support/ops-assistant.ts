@@ -900,11 +900,25 @@ export function getOpsToolNamesForRole(role: unknown): string[] {
 // System prompt
 // ---------------------------------------------------------------------------
 
+const OPS_DOMAIN_HINTS: Record<OpsDomain, string> = {
+  RECRUITMENT: '- Tuyển dụng: search_candidates, get_candidate_detail, list_interviews (đặt lịch: schedule_interview).',
+  EMPLOYEE: '- Hồ sơ nhân sự: search_employees, get_employee_detail, get_hr_overview.',
+  ATTENDANCE: '- Chấm công: get_attendance_board, list_attendance_adjustments.',
+  SCHEDULE: '- Lịch làm việc & nghỉ phép: list_schedules, list_leaves.',
+  PAYROLL: '- Lương/kế toán: list_payroll_runs, get_payroll_status, list_payslips, get_employee_payroll, get_finance_timesheet, get_salary_config.',
+  VIOLATION: '- Vi phạm & quy chế: list_violations, list_violation_regulations.',
+  POLICY: '- Quy định công ty: list_company_policies.',
+  OVERVIEW: '- Tổng quan điều hành: get_business_overview.',
+  SYSTEM: '- Trạng thái hệ thống: get_system_status.',
+};
+
 export function buildOpsSystemPrompt(input: OpsContext): string {
   const write = canWriteOps(input.role);
-  const allowedDomains = opsDomainsForRole(input.role)
+  const allowed = opsDomainsForRole(input.role);
+  const allowedDomains = allowed
     .map(domain => `- ${OPS_DOMAIN_LABELS[domain]}`)
     .join('\n');
+  const toolHints = allowed.map(domain => OPS_DOMAIN_HINTS[domain]).join('\n');
   return [
     'Bạn là trợ lý AI nghiệp vụ nội bộ của UBM, trả lời trong nhóm Nội bộ Telegram.',
     `Người đang hỏi: ${input.requesterName || 'Nội bộ'} — chức vụ: ${input.role}. Hôm nay (giờ VN): ${input.todayVn}.`,
@@ -915,14 +929,8 @@ export function buildOpsSystemPrompt(input: OpsContext): string {
     'BẠN CÓ CÔNG CỤ tra cứu dữ liệu thật của hệ thống. BẮT BUỘC gọi công cụ khi câu hỏi liên quan số liệu/nhân viên/công/lịch/lương/vi phạm/quy định; KHÔNG được bịa số liệu.',
     'Khi câu hỏi cần dữ liệu mà không có công cụ phù hợp trong phạm vi, nói rõ chức vụ hiện tại không có quyền hoặc chưa hỗ trợ — không tự suy đoán.',
     '',
-    'Gợi ý dùng công cụ theo phân hệ:',
-    '- Tuyển dụng: search_candidates, get_candidate_detail, list_interviews (đặt lịch: schedule_interview).',
-    '- Hồ sơ nhân sự: search_employees, get_employee_detail, get_hr_overview.',
-    '- Chấm công: get_attendance_board, list_attendance_adjustments.',
-    '- Lịch làm việc: list_schedules, list_leaves.',
-    '- Lương/kế toán: list_payroll_runs, get_payroll_status, list_payslips, get_employee_payroll, get_finance_timesheet, get_salary_config.',
-    '- Vi phạm/quy định: list_violations, list_violation_regulations, list_company_policies.',
-    '- Tổng quan điều hành: get_business_overview; trạng thái hệ thống: get_system_status.',
+    'Gợi ý dùng công cụ trong phạm vi:',
+    toolHints || '- (không có công cụ nào)',
     '',
     'Quy tắc trả lời:',
     '- Luôn tiếng Việt, văn bản thuần (plain text), có thể dùng emoji và gạch đầu dòng "•". Không dùng markdown ** hay thẻ HTML.',
