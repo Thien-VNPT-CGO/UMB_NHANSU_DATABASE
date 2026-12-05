@@ -129,7 +129,7 @@ export async function interviewZaloReminderTick(
       else text.push('📌 Hình thức: Trực tiếp tại cửa hàng — bạn đến trước 5 phút nhé.');
       text.push('✅ Bạn vẫn tham gia chứ? Bấm xác nhận lại tại đây (không cần đăng nhập):');
       text.push(opts.buildRsvpUrl(String(c.submission_id)));
-      text.push('📌 Nếu không xác nhận và không đến đúng giờ, HR sẽ hủy lịch và hồ sơ được ghi nhận vi phạm quy chế tuyển dụng.');
+      text.push('📌 Trước giờ hẹn 30 phút bạn chưa xác nhận, hệ thống sẽ tự hủy lịch để nhường slot cho ứng viên khác.');
 
       await zalo.sendText(found.uid, text.join('\n'));
       await repo.updateCandidate(String(c.submission_id), {

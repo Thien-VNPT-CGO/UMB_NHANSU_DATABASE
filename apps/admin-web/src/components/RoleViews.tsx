@@ -3974,7 +3974,7 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
   type PvTabKey = 'WAIT_SCHEDULE' | 'WAIT_CONFIRM' | 'WAIT_INTERVIEW' | 'WAIT_PROBATION' | 'WAIT_PROPOSAL' | 'NO_SHOW' | 'BLACKLIST';
   const PV_TABS: Array<{ key: PvTabKey; label: string; hint: string; color: string; bg: string }> = [
     { key: 'WAIT_SCHEDULE', label: 'Chờ xếp lịch', hint: 'Ứng viên mới / cần bổ sung / xin dời lịch — chưa có lịch phỏng vấn', color: '#475569', bg: '#F1F5F9' },
-    { key: 'WAIT_CONFIRM', label: 'Chờ xác nhận tham gia', hint: 'Đã gửi thư mời Zalo — chờ ứng viên bấm xác nhận tham gia', color: '#0369A1', bg: '#E0F2FE' },
+    { key: 'WAIT_CONFIRM', label: 'Chờ xác nhận tham gia', hint: 'Đã gửi thư mời Zalo — chờ ứng viên bấm xác nhận; trước giờ PV 30 phút chưa xác nhận thì hệ thống tự bỏ lịch về "Chờ xếp lịch"', color: '#0369A1', bg: '#E0F2FE' },
     { key: 'WAIT_INTERVIEW', label: 'Chờ phỏng vấn', hint: 'Ứng viên ĐÃ xác nhận — chờ tới giờ phỏng vấn', color: '#4F46E5', bg: '#EEF2FF' },
     { key: 'WAIT_PROBATION', label: 'Chờ thử việc', hint: 'Đã phỏng vấn xong / đã chấm điểm — chờ duyệt và bắt đầu thử việc', color: '#7C3AED', bg: '#F5F3FF' },
     { key: 'WAIT_PROPOSAL', label: 'Đề xuất lịch mới', hint: 'Ứng viên đã từ chối lịch cũ và đề xuất ngày/giờ mới — HR cần chốt lịch', color: '#C2410C', bg: '#FFF7ED' },
@@ -7073,11 +7073,21 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
                                   </div>
                                 );
                               })()}
-                              {['DECLINED', 'RESCHEDULE_PROPOSED'].includes(String(c.status || '')) && (c as any).interview_decline_reason && (
-                                <div style={{ fontSize: '10.5px', color: '#991B1B', fontWeight: 600, marginTop: '3px', maxWidth: '240px', whiteSpace: 'normal', lineHeight: 1.4 }}>
-                                  📝 Lý do: {String((c as any).interview_decline_reason)}
-                                </div>
-                              )}
+                              {(() => {
+                                const st = String(c.status || '');
+                                const reason = String((c as any).interview_decline_reason || '').trim();
+                                if (!reason) return null;
+                                // Từ chối/đề xuất lịch mới, hoặc hồ sơ vừa được hệ thống
+                                // tự bỏ lịch vì không xác nhận trước giờ PV 30 phút.
+                                const show = ['DECLINED', 'RESCHEDULE_PROPOSED'].includes(st)
+                                  || (!c.interview_date && ['NEW', 'NEED_INFO'].includes(st));
+                                if (!show) return null;
+                                return (
+                                  <div style={{ fontSize: '10.5px', color: '#991B1B', fontWeight: 600, marginTop: '3px', maxWidth: '240px', whiteSpace: 'normal', lineHeight: 1.4 }}>
+                                    {st === 'NEW' ? '⏰' : '📝'} Lý do: {reason}
+                                  </div>
+                                );
+                              })()}
                               {String(c.status || '') === 'BLACKLIST' && (c as any).blacklist_reason && (
                                 <div style={{ fontSize: '10.5px', color: '#7F1D1D', fontWeight: 600, marginTop: '3px', maxWidth: '240px', whiteSpace: 'normal', lineHeight: 1.4 }}>
                                   🚫 {String((c as any).blacklist_reason)}

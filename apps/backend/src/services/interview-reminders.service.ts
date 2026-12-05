@@ -88,6 +88,89 @@ export async function interviewReminderTick(
 }
 
 /**
+ * TỰ BỎ LỊCH PV CHƯA XÁC NHẬN TRƯỚC GIỜ HẸN 30 PHÚT.
+ *
+ * Yêu cầu nghiệp vụ: sau khi HR gửi thư mời kèm link xác nhận, nếu ứng viên
+ * KHÔNG bấm xác nhận trong suốt khoảng thời gian từ lúc gửi đến trước giờ vào
+ * PV khoảng 30 phút thì hệ thống tự bỏ lịch đó và đưa hồ sơ về tab "Chờ xếp
+ * lịch" (status NEW) để HR xếp lịch mới, thay vì giữ slot chết.
+ *
+ * Chỉ xử lý khi:
+ *  - Hồ sơ còn INVITED_INTERVIEW (CONFIRMED thì tuyệt đối không đụng tới).
+ *  - Đã qua mốc T-30 phút của lịch hiện tại.
+ *  - Thư mời/link xác nhận đã GỬI THÀNH CÔNG (zalo_invite_status = SENT) và
+ *    gửi TRƯỚC mốc T-30 (zalo_invite_at). Nếu gửi lỗi hoặc gửi sát giờ (sau
+ *    T-30) thì chưa có đủ thời gian/khả năng để ứng viên phản hồi — không tự
+ *    hủy oan; HR chủ động xử lý hoặc tick no-show cũ sẽ dọn.
+ */
+export const INTERVIEW_CONFIRM_CUTOFF_MINUTES = 30;
+
+export interface InterviewConfirmExpired {
+  submissionId: string;
+  candidateName: string;
+  date: string;
+  timeSlot: string;
+}
+
+export async function interviewConfirmTimeoutTick(
+  repo: ISheetsRepository,
+  notifications: NotificationsService,
+  cancelUnconfirmed: (
+    submissionId: string,
+    expected: { date: string; timeSlot: string }
+  ) => Promise<any>,
+  nowMs: number = Date.now()
+): Promise<{ expired: InterviewConfirmExpired[] }> {
+  const expired: InterviewConfirmExpired[] = [];
+  const candidates = await repo.listCandidates().catch(() => []);
+  for (const c of candidates as any[]) {
+    if (!c || c.status !== 'INVITED_INTERVIEW') continue;
+    const date = String(c.interview_date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const startMs = candidateInterviewStartMs(c);
+    if (startMs === null) continue;
+    const cutoffMs = startMs - INTERVIEW_CONFIRM_CUTOFF_MINUTES * 60_000;
+    if (nowMs < cutoffMs) continue;
+    // Chỉ hủy khi thư mời/link xác nhận đã gửi THÀNH CÔNG và gửi trước mốc
+    // hủy. Gửi lỗi (NO_ZALO/NOT_FRIEND/FAILED) thì ứng viên chưa nhận được
+    // link — không thể coi là "không chịu xác nhận".
+    if (String(c.zalo_invite_status || '').trim().toUpperCase() !== 'SENT') continue;
+    const inviteAtMs = Date.parse(String(c.zalo_invite_at || ''));
+    if (!Number.isFinite(inviteAtMs) || inviteAtMs > cutoffMs) continue;
+    const timeSlot = String(c.interview_time_slot || '').slice(0, 5);
+    try {
+      const updated = await cancelUnconfirmed(String(c.submission_id), { date, timeSlot });
+      if (!updated) continue; // Vừa được xác nhận/đổi lịch trong lúc quét -> bỏ qua.
+      expired.push({
+        submissionId: String(c.submission_id || ''),
+        candidateName: String(c.full_name || 'ứng viên'),
+        date,
+        timeSlot,
+      });
+    } catch { /* lỗi tạm thời: giữ lịch, tick sau thử lại */ }
+  }
+  if (expired.length > 0) {
+    try {
+      const ids = await hrAdminIds(repo);
+      if (ids.length > 0) {
+        for (const r of expired) {
+          await notifications.sendNotification({
+            recipientIds: ids,
+            type: 'INTERVIEW_CONFIRM_TIMEOUT',
+            severity: 'ACTION_REQUIRED',
+            title: `⏰ ${r.candidateName} chưa xác nhận PV — đã tự bỏ lịch ${r.timeSlot}`,
+            summary: `Lịch ${r.timeSlot} ngày ${r.date} đã tự hủy trước giờ hẹn 30 phút vì ứng viên không bấm xác nhận. Hồ sơ về tab "Chờ xếp lịch" — liên hệ xếp lịch mới.`,
+            targetPath: '/hr-interviews',
+            actorId: 'SYSTEM',
+          }).catch(() => null);
+        }
+      }
+    } catch { /* best-effort */ }
+  }
+  return { expired };
+}
+
+/**
  * Tự đánh VẮNG không phép (phương án A): ứng viên INVITED_INTERVIEW quá giờ hẹn
  * 30 phút vẫn im lặng (không xác nhận, không đến) -> NO_SHOW + xóa lịch giải
  * phóng slot + báo HR. Muốn PV lại thì HR đặt lịch mới (lịch mới về INVITED).

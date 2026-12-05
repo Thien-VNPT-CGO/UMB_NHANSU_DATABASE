@@ -1717,6 +1717,12 @@ export class EmployeesService {
       interview_reminder_at: undefined,
       interview_reminder_count: undefined,
       interview_reminder_key: undefined,
+      // Lịch mới cũng phải coi như CHƯA gửi thư mời: nếu giữ mốc/trạng thái gửi
+      // của lịch cũ, tick tự bỏ lịch T-30 sẽ tưởng ứng viên đã được mời từ trước
+      // và hủy oan khi HR chưa kịp gửi thư mời cho lịch mới.
+      zalo_invite_status: undefined,
+      zalo_invite_at: undefined,
+      zalo_invite_error: undefined,
     } as any);
   }
 
@@ -1839,6 +1845,53 @@ export class EmployeesService {
       target_entity: 'UNG_VIEN',
       target_id: submissionId,
       details: `Hủy lịch PV ${cur.interview_time_slot || ''} ${String(cur.interview_date || '').slice(0, 10)} của ${(updated as any).full_name || submissionId}${reason ? ` — ${reason}` : ''}; về trạng thái chưa đăng ký lịch`,
+    }).catch(() => null);
+    return updated;
+  }
+
+  /** TỰ BỎ LỊCH PV CHƯA XÁC NHẬN (tick T-30 phút): chỉ hủy khi hồ sơ VẪN đang
+   *  INVITED_INTERVIEW và đúng lịch đã quét (tránh đua với thao tác xác nhận /
+   *  đổi lịch cùng lúc). Trả về null khi không còn phù hợp — tick sẽ bỏ qua.
+   *  Hồ sơ về NEW ("Chờ xếp lịch") + giữ lý do để HR thấy và không bị tự ẩn. */
+  async autoCancelUnconfirmedInterview(
+    submissionId: string,
+    actorId: string,
+    reason?: string,
+    expected?: { date?: string; timeSlot?: string }
+  ) {
+    const cur = (await this.repo.listCandidates().catch(() => []))
+      .find((c: any) => c.submission_id === submissionId) as any;
+    if (!cur) return null;
+    if (String(cur.status || '') !== 'INVITED_INTERVIEW') return null;
+    if (!cur.interview_date) return null;
+    const date = String(cur.interview_date || '').slice(0, 10);
+    const timeSlot = String(cur.interview_time_slot || '').slice(0, 5);
+    if (expected?.date && date !== String(expected.date).slice(0, 10)) return null;
+    if (expected?.timeSlot && timeSlot !== String(expected.timeSlot).slice(0, 5)) return null;
+    const note = String(
+      reason
+      || 'Ứng viên không bấm xác nhận tham gia trước giờ phỏng vấn 30 phút'
+    ).trim().slice(0, 500);
+    const updated = await this.repo.updateCandidate(submissionId, {
+      status: 'NEW',
+      interview_date: undefined,
+      interview_time_slot: undefined,
+      interviewer_id: undefined,
+      // Giữ dấu vết để HR thấy lý do ở tab "Chờ xếp lịch" và hồ sơ không bị
+      // bộ quét tự ẩn 20 ngày (đây không phải hồ sơ chưa từng được xử lý).
+      interview_decline_reason: note,
+      interview_reminder_at: undefined,
+      interview_reminder_count: undefined,
+      interview_reminder_key: undefined,
+    } as any);
+    await this.repo.recordAuditLog({
+      log_id: `LOG_${Date.now()}`,
+      actor_id: actorId,
+      actor_role: actorId === 'SYSTEM' ? 'SYSTEM' : 'HR',
+      action: 'INTERVIEW_CONFIRM_TIMEOUT',
+      target_entity: 'UNG_VIEN',
+      target_id: submissionId,
+      details: `${(updated as any).full_name || submissionId} không xác nhận tham gia trước giờ PV 30 phút — tự bỏ lịch ${timeSlot} ${date}, đưa về tab "Chờ xếp lịch"`,
     }).catch(() => null);
     return updated;
   }
@@ -1993,6 +2046,11 @@ export class EmployeesService {
       interview_reminder_at: undefined,
       interview_reminder_count: undefined,
       interview_reminder_key: undefined,
+      // Chốt lịch mới theo đề xuất -> thư mời cũ không còn giá trị; chờ HR gửi
+      // lại thư mời/link xác nhận cho lịch này.
+      zalo_invite_status: undefined,
+      zalo_invite_at: undefined,
+      zalo_invite_error: undefined,
       // Đã chốt theo đề xuất -> xóa đề xuất để không hiển thị lại như đang chờ.
       interview_proposed_date: undefined,
       interview_proposed_time_slot: undefined,

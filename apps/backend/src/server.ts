@@ -31,7 +31,7 @@ import { hashPassword } from './services/password.service.js';
 import { weeklyOffScheduler } from './services/weekly-off.service.js';
 import { pinRotationTick } from './services/pin-rotation.service.js';
 import { dedupeDuplicateInterviews, enforceScreeningOutcomes } from './services/interview-dedupe.service.js';
-import { interviewNoShowTick, interviewReminderTick } from './services/interview-reminders.service.js';
+import { interviewConfirmTimeoutTick, interviewNoShowTick, interviewReminderTick } from './services/interview-reminders.service.js';
 import { interviewZaloReminderTick } from './services/interview-zalo-reminder.service.js';
 import { autoRemindersTick } from './services/auto-reminders.service.js';
 import { candidateCleanupTick, candidateStatusCleanupTick } from './services/candidate-cleanup.service.js';
@@ -1295,6 +1295,74 @@ server.listen(Number(PORT), '0.0.0.0', async () => {
   };
   setTimeout(interviewReminderTickSafe, 30_000);
   setInterval(interviewReminderTickSafe, 60_000);
+
+  // TỰ BỎ LỊCH PV CHƯA XÁC NHẬN TRƯỚC GIỜ HẸN 30 PHÚT (mỗi 60s): ứng viên đã
+  // nhận thư mời + link xác nhận nhưng tới T-30 vẫn im lặng -> hủy lịch, xóa
+  // ngày/giờ và đưa hồ sơ về tab "Chờ xếp lịch" (status NEW) để HR xếp lịch mới.
+  let interviewConfirmTimeoutRunning = false;
+  const interviewConfirmTimeoutTickSafe = () => {
+    if (interviewConfirmTimeoutRunning) return; // tick trước còn chạy: bỏ lượt này
+    interviewConfirmTimeoutRunning = true;
+    interviewConfirmTimeoutTick(
+      adapter,
+      services.notificationsService,
+      async (sid: string, expected: { date: string; timeSlot: string }) => {
+        const updated = await services.employeesService.autoCancelUnconfirmedInterview(
+          sid,
+          'SYSTEM',
+          'Ứng viên không bấm xác nhận tham gia trước giờ phỏng vấn 30 phút — hệ thống tự bỏ lịch',
+          expected
+        );
+        if (!updated) return null;
+        try {
+          // Chặn pull Google Sheets hồi sinh lịch cũ. Push gộp 1 lần sau khi
+          // quét xong (bên dưới) thay vì push riêng từng ứng viên.
+          const syncSvc = (adapter as any)?.syncService;
+          syncSvc?.markInterviewScheduleCleared?.(sid, 'NEW');
+        } catch { /* best-effort, tick sau thử lại */ }
+        return updated;
+      },
+      Date.now()
+    )
+      .then(async r => {
+        for (const m of r?.expired || []) {
+          console.log(`[interview-confirm-timeout] Đã bỏ lịch chưa xác nhận: ${m.candidateName} ${m.timeSlot} ${m.date}.`);
+          try {
+            io.emit('system:notification', {
+              id: `notif_${Date.now()}_${m.submissionId}`,
+              type: 'CANDIDATE',
+              title: `⏰ ${m.candidateName} chưa xác nhận PV — đã tự bỏ lịch ${m.timeSlot}`,
+              message: `Lịch ${m.timeSlot} ngày ${m.date} đã tự hủy trước giờ hẹn 30 phút. Hồ sơ về tab "Chờ xếp lịch" — liên hệ xếp lịch mới.`,
+              linkTab: 'hr-interviews',
+              origin: 'ADMIN',
+              metadata: { submissionId: m.submissionId },
+              targetRoles: ['ADMIN', 'HR'],
+              timestamp: new Date().toISOString(),
+            });
+            notifyHrFeed({
+              category: 'INTERVIEW',
+              title: 'Ứng viên chưa xác nhận — tự bỏ lịch PV',
+              person: { name: m.candidateName },
+              lines: [
+                `📅 Ngày: ${String(m.date || '').split('-').reverse().join('/')}`,
+                `🕘 Giờ: ${m.timeSlot}`,
+                '⏰ Quá mốc xác nhận trước giờ hẹn 30 phút — lịch đã tự hủy, hồ sơ về Chờ xếp lịch.',
+              ],
+              dedupeKey: `interview-confirm-timeout:${m.submissionId}:${m.date}:${m.timeSlot}`,
+            });
+          } catch { /* non-fatal */ }
+        }
+        if ((r?.expired || []).length > 0) {
+          try {
+            await (adapter as any)?.pushCandidatesNow?.();
+          } catch { /* best-effort, full-sync nền sẽ thử lại */ }
+        }
+      })
+      .catch(err => console.warn('[interview-confirm-timeout] tick error:', err?.message || err))
+      .finally(() => { interviewConfirmTimeoutRunning = false; });
+  };
+  setTimeout(interviewConfirmTimeoutTickSafe, 45_000);
+  setInterval(interviewConfirmTimeoutTickSafe, 60_000);
 
   // TỰ NHẮC ZALO TRONG CỬA SỔ 45 PHÚT TRƯỚC GIỜ PV (mỗi 60s): gửi lại thư mời
   // kèm link RSVP, TỐI ĐA 3 LẦN cách nhau 15 phút. Ứng viên đã xác nhận/từ chối

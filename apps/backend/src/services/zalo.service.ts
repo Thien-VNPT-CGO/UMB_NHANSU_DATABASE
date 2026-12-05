@@ -433,7 +433,7 @@ export class ZaloService {
       lines.push(o.rsvpUrl);
       lines.push(`• Xác nhận tham gia: HR giữ lịch cho bạn.`);
       lines.push(`• Từ chối: bắt buộc nhập lý do để HR nắm được.`);
-      lines.push(`Quá giờ hẹn 30 phút không xác nhận, lịch sẽ tự hủy để nhường slot.`);
+      lines.push(`Trước giờ hẹn 30 phút chưa xác nhận, hệ thống sẽ tự hủy lịch để nhường slot.`);
     }
     lines.push(`📌 Lưu ý: Bạn vui lòng vào trước 5 phút và chuẩn bị trang phục lịch sự nhé.`);
     return lines.join('\n');
