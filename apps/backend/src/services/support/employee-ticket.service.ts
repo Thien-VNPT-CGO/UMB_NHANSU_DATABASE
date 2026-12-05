@@ -425,11 +425,13 @@ export class EmployeeTicketService {
     }
 
     const notify = await this.notifyResolved(updated);
-    if (notify.sentAt) {
-      updated = await updateEmployeeTicket(updated.ticket_id, {
-        telegram_resolved_sent_at: notify.sentAt,
-        telegram_error: notify.error,
-      }) || updated;
+    {
+      const patch: Partial<EmployeeTicket> = {};
+      if (notify.sentAt) patch.telegram_resolved_sent_at = notify.sentAt;
+      if (notify.error) patch.telegram_error = notify.error;
+      if (Object.keys(patch).length) {
+        updated = await updateEmployeeTicket(updated.ticket_id, patch) || updated;
+      }
     }
     this.emitUpdate(updated, 'resolve');
     return updated;
@@ -453,11 +455,13 @@ export class EmployeeTicketService {
 
     // 2) Telegram nhóm ticket chưa xử lý.
     const notify = await this.notifyPending(current);
-    if (notify.sentAt) {
-      current = await updateEmployeeTicket(current.ticket_id, {
-        telegram_pending_sent_at: notify.sentAt,
-        telegram_error: notify.error,
-      }) || current;
+    {
+      const patch: Partial<EmployeeTicket> = {};
+      if (notify.sentAt) patch.telegram_pending_sent_at = notify.sentAt;
+      if (notify.error) patch.telegram_error = notify.error;
+      if (Object.keys(patch).length) {
+        current = await updateEmployeeTicket(current.ticket_id, patch) || current;
+      }
     }
 
     // 3) AI phân tích, trả vào Hộp thư. Nếu AI chưa cấu hình/lỗi vẫn phải
