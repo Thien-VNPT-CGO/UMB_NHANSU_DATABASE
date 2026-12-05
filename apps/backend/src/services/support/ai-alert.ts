@@ -75,17 +75,17 @@ export function buildAiOutageAlert(input: {
   const sourceLabel = input.source === 'OPS'
     ? 'Trợ lý vận hành (/hoi)'
     : 'Chẩn đoán sự cố (/baoloi)';
-  const lines = [
+  const lines: Array<string | null> = [
     '🚨 <b>TRỢ LÝ AI CẦN KEY / HẠN MỨC MỚI</b>',
     '',
     `• Nguồn: ${sourceLabel}`,
     `• Tình trạng: ${AI_FAILURE_LABELS[input.kind]}`,
     `• Model: ${escapeAlertHtml(input.opsModel || input.model)} · chẩn đoán: ${escapeAlertHtml(input.model)}`,
     `• Thời điểm: ${at} (giờ VN)`,
-    detail ? `• Chi tiết: <code>${escapeAlertHtml(detail)}</code>` : '',
+    detail ? `• Chi tiết: <code>${escapeAlertHtml(detail)}</code>` : null,
     '',
     'Admin vui lòng gửi <b>API key mới</b> (Gemini AI Studio / nhà cung cấp khác) cho kỹ thuật để cập nhật.',
     'Trong lúc chờ, bot vẫn trả lời các câu hỏi đơn giản từ dữ liệu hệ thống.',
-  ].filter(Boolean);
-  return lines.join('\n');
+  ];
+  return lines.filter((line): line is string => line !== null).join('\n');
 }
