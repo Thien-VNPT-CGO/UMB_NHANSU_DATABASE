@@ -65,6 +65,7 @@ function badge(style: { bg: string; fg: string }, text: string) {
 
 export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUser }) => {
   const [tickets, setTickets] = useState<any[]>([]);
+  const [audit, setAudit] = useState<any[]>([]);
   const [status, setStatus] = useState<Status>('ALL');
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -87,12 +88,14 @@ export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUs
   const load = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [statusRes, listRes] = await Promise.all([
+      const [statusRes, listRes, auditRes] = await Promise.all([
         apiRequest<any>('/support/status').catch(() => null),
         apiRequest<any[]>(`/support/tickets?limit=150${status !== 'ALL' ? `&status=${encodeURIComponent(status)}` : ''}`),
+        apiRequest<any[]>('/support/audit?limit=50').catch(() => []),
       ]);
       setConfig(statusRes);
       setTickets(Array.isArray(listRes) ? listRes : []);
+      setAudit(Array.isArray(auditRes) ? auditRes : []);
     } catch (err: any) {
       if (!silent) notify('err', `Không tải được danh sách sự cố: ${err?.message || err}`);
     } finally {
@@ -273,6 +276,9 @@ export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUs
           {(config.telegram?.internalGroupIds || []).length > 0 && (
             <ConfigPill ok label={`${config.telegram.internalGroupIds.length} nhóm nội bộ`} />
           )}
+          {(config.telegram?.internalGroupIds || []).length > 0 && (
+            <ConfigPill ok={!!config.telegram?.internalAutoProcess} label={`Xử lý tự động ${config.telegram?.internalAutoProcess ? 'bật' : 'tắt'}`} />
+          )}
           {config.hrFeed?.chatId && (
             <ConfigPill ok={config.hrFeed.enabled} label={`Kênh HR ${config.hrFeed.enabled ? 'realtime' : 'đang tắt'}`} />
           )}
@@ -393,6 +399,52 @@ export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUs
         </table>
       </div>
 
+      {/* Nhật ký xử lý tự động của nhóm Nội bộ: ai yêu cầu gì, lúc nào, kết quả. */}
+      <div style={{ backgroundColor: 'var(--surface)', borderRadius: 10, border: '1px solid var(--border)', overflow: 'hidden' }}>
+        <div style={{ padding: '13px 16px', borderBottom: '1px solid var(--border)', backgroundColor: 'var(--bg)' }}>
+          <div style={{ fontSize: 14, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 7 }}>
+            📌 Lịch sử yêu cầu xử lý tự động
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 3 }}>
+            Nhóm Nội bộ xử lý không cần Admin duyệt — lưu lại người yêu cầu để đối chiếu.
+          </div>
+        </div>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+          <thead>
+            <tr style={{ backgroundColor: 'var(--bg)', textAlign: 'left', color: 'var(--text-muted)', fontSize: 11, textTransform: 'uppercase' }}>
+              <th style={{ padding: '10px 14px' }}>Thời gian</th>
+              <th style={{ padding: '10px 14px' }}>Người yêu cầu</th>
+              <th style={{ padding: '10px 14px' }}>Loại</th>
+              <th style={{ padding: '10px 14px' }}>Nội dung</th>
+              <th style={{ padding: '10px 14px' }}>Kết quả</th>
+              <th style={{ padding: '10px 14px' }}>Ticket</th>
+            </tr>
+          </thead>
+          <tbody>
+            {audit.map((entry: any) => (
+              <tr key={entry.audit_id} style={{ borderBottom: '1px solid var(--border)', verticalAlign: 'top' }}>
+                <td style={{ padding: '10px 14px', fontSize: 11, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{formatTime(entry.created_at)}</td>
+                <td style={{ padding: '10px 14px' }}>
+                  <div style={{ fontWeight: 700 }}>{entry.sender_name || 'Nội bộ'}</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{entry.role || ''}{entry.telegram_user_id ? ` • TG ${entry.telegram_user_id}` : ''}</div>
+                </td>
+                <td style={{ padding: '10px 14px' }}>{entry.action === 'TICKET_AUTO_PROCESS' ? '⚡ Sự cố' : '🤖 Vận hành'}</td>
+                <td style={{ padding: '10px 14px', maxWidth: 340 }}>{String(entry.request || '').slice(0, 240)}</td>
+                <td style={{ padding: '10px 14px', maxWidth: 300, color: 'var(--text-muted)' }}>{String(entry.result || '').slice(0, 200)}</td>
+                <td style={{ padding: '10px 14px', fontSize: 11 }}>{entry.ticket_id || '-'}</td>
+              </tr>
+            ))}
+            {audit.length === 0 && (
+              <tr>
+                <td colSpan={6} style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
+                  Chưa có yêu cầu tự động nào được ghi nhận.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
       {detail && (
         <div style={modalOverlay} onClick={() => setDetail(null)}>
           <div style={modalCard} onClick={event => event.stopPropagation()}>
@@ -416,6 +468,9 @@ export const SupportIncidentsView: React.FC<{ currentUser: any }> = ({ currentUs
                   {detail.requester_kind === 'EMPLOYEE' ? `Nhân viên • ${detail.employee_code || ''}` : `Nội bộ • ${detail.requester_role || ''}`}
                 </div>
                 {detail.requester_phone && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>SĐT đã xác minh</div>}
+                {detail.auto_processed && (
+                  <div style={{ marginTop: 6 }}>{badge({ bg: '#D1FAE5', fg: '#065F46' }, '⚡ Xử lý tự động')}</div>
+                )}
               </InfoBlock>
               <InfoBlock title="AI chẩn đoán">
                 <div style={{ fontSize: 12 }}><b>Khu vực:</b> {detail.ai?.suspected_area || 'UNKNOWN'}</div>

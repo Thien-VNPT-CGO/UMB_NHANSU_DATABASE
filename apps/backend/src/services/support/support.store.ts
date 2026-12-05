@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Pool, QueryResult, QueryResultRow } from 'pg';
 import { isPostgresConfigured, pgQuery } from '../../config/database.js';
 
@@ -86,8 +87,35 @@ export interface SupportTicket {
   github_branch?: string;
   github_pr_url?: string;
   github_error?: string;
+  /** Nhóm Nội bộ: yêu cầu được xử lý ngay, không chờ Admin duyệt. */
+  auto_processed?: boolean;
+  auto_processed_by?: string;
+  auto_processed_role?: string;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * Nhật ký yêu cầu xử lý tự động (nhóm Nội bộ).
+ *
+ * Mỗi lần một người đã xác minh PIN gửi yêu cầu (tra cứu, đặt lịch, báo lỗi...)
+ * hệ thống ghi lại ai hỏi, hỏi gì, lúc nào, kết quả ra sao để về sau đối chiếu.
+ */
+export interface SupportAuditEntry {
+  audit_id: string;
+  chat_id: string;
+  chat_title?: string;
+  telegram_user_id?: string;
+  telegram_username?: string;
+  sender_name: string;
+  role: string;
+  /** OPS_REQUEST | TICKET_AUTO_PROCESS */
+  action: string;
+  request: string;
+  result?: string;
+  tools_used?: string[];
+  ticket_id?: string;
+  created_at: string;
 }
 
 export interface SupportSession {
@@ -99,7 +127,9 @@ export interface SupportSession {
 
 const memTickets = new Map<string, SupportTicket>();
 const memSessions = new Map<string, SupportSession>();
+const memAudit: SupportAuditEntry[] = [];
 const MAX_MEM_TICKETS = 300;
+const MAX_MEM_AUDIT = 1000;
 let initialized = false;
 let supportPool: Pool | null = null;
 
@@ -187,7 +217,18 @@ export async function initSupportStore(): Promise<void> {
         updated_at timestamptz NOT NULL DEFAULT now()
       )
     `);
-    console.log('[support-store] Đã sẵn sàng bảng support_tickets / support_sessions.');
+    await storeQuery(`
+      CREATE TABLE IF NOT EXISTS support_audit_log (
+        audit_id text PRIMARY KEY,
+        action text NOT NULL,
+        chat_id text NOT NULL,
+        data jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+    await storeQuery(`CREATE INDEX IF NOT EXISTS support_audit_created_idx ON support_audit_log(created_at DESC)`);
+    await storeQuery(`CREATE INDEX IF NOT EXISTS support_audit_chat_idx ON support_audit_log(chat_id)`);
+    console.log('[support-store] Đã sẵn sàng bảng support_tickets / support_sessions / support_audit_log.');
   } catch (err: any) {
     console.error('[support-store] Không tạo được bảng, chuyển sang RAM:', err?.message || err);
   }
@@ -339,4 +380,72 @@ export async function countTicketsByStatus(): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   for (const item of all) counts[item.status] = (counts[item.status] || 0) + 1;
   return counts;
+}
+
+/** Ghi một dòng nhật ký yêu cầu xử lý (best-effort, không chặn luồng chính). */
+export async function recordSupportAudit(
+  entry: Omit<SupportAuditEntry, 'audit_id' | 'created_at'> & {
+    audit_id?: string;
+    created_at?: string;
+  },
+): Promise<SupportAuditEntry> {
+  const record: SupportAuditEntry = {
+    ...entry,
+    audit_id: entry.audit_id || `AUD-${Date.now()}-${randomUUID().slice(0, 6).toUpperCase()}`,
+    created_at: entry.created_at || nowIso(),
+  };
+  memAudit.unshift(clone(record));
+  while (memAudit.length > MAX_MEM_AUDIT) memAudit.pop();
+  if (usePostgres()) {
+    try {
+      await storeQuery(
+        `INSERT INTO support_audit_log (audit_id, action, chat_id, data, created_at)
+         VALUES ($1, $2, $3, $4::jsonb, $5::timestamptz)
+         ON CONFLICT (audit_id) DO NOTHING`,
+        [record.audit_id, record.action, record.chat_id, JSON.stringify(record), record.created_at],
+      );
+    } catch (err: any) {
+      console.warn('[support-store] recordSupportAudit failed:', err?.message || err);
+    }
+  }
+  return clone(record);
+}
+
+/** Đọc nhật ký xử lý, mới nhất trước; lọc được theo nhóm và loại thao tác. */
+export async function listSupportAudit(options: {
+  chatId?: string;
+  action?: string;
+  limit?: number;
+} = {}): Promise<SupportAuditEntry[]> {
+  const limit = Math.max(1, Math.min(500, Number(options.limit) || 50));
+  const chatId = String(options.chatId || '').trim();
+  const action = String(options.action || '').trim().toUpperCase();
+  if (usePostgres()) {
+    try {
+      const where: string[] = [];
+      const params: any[] = [];
+      if (chatId) {
+        params.push(chatId);
+        where.push(`chat_id = $${params.length}`);
+      }
+      if (action) {
+        params.push(action);
+        where.push(`action = $${params.length}`);
+      }
+      params.push(limit);
+      const result = await storeQuery<{ data: SupportAuditEntry }>(
+        `SELECT data FROM support_audit_log
+         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+         ORDER BY created_at DESC LIMIT $${params.length}`,
+        params,
+      );
+      if (result.rows.length) return result.rows.map(row => clone(row.data));
+    } catch (err: any) {
+      console.warn('[support-store] listSupportAudit failed:', err?.message || err);
+    }
+  }
+  return memAudit
+    .filter(item => (!chatId || item.chat_id === chatId) && (!action || item.action === action))
+    .slice(0, limit)
+    .map(clone);
 }

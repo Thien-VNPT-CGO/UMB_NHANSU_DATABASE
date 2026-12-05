@@ -12,11 +12,13 @@ import { parseAiResponse } from '../src/services/support/ai.client.js';
 import { redactSecrets } from '../src/services/support/error-buffer.js';
 import { splitTelegramText } from '../src/services/support/telegram.client.js';
 import { collectSupportDiagnostics } from '../src/services/support/diagnostics.service.js';
+import { listSupportAudit, recordSupportAudit } from '../src/services/support/support.store.js';
 import {
   branchFromGroupTitle,
   buildWelcomeKeyboard,
   getEmployeeGroupIds,
   isHrFeedGroup,
+  isInternalAutoProcessEnabled,
   supportSessionKey,
 } from '../src/services/support/support-bot.service.js';
 
@@ -238,4 +240,51 @@ test('isHrFeedGroup: nhận diện đúng chat ID kênh thông báo', () => {
     if (previous === undefined) delete process.env.SUPPORT_HR_FEED_CHAT_ID;
     else process.env.SUPPORT_HR_FEED_CHAT_ID = previous;
   }
+});
+
+test('isInternalAutoProcessEnabled: mặc định bật, tắt được bằng env', () => {
+  const previous = process.env.SUPPORT_INTERNAL_AUTO_PROCESS;
+  try {
+    delete process.env.SUPPORT_INTERNAL_AUTO_PROCESS;
+    assert.equal(isInternalAutoProcessEnabled(), true);
+    process.env.SUPPORT_INTERNAL_AUTO_PROCESS = '0';
+    assert.equal(isInternalAutoProcessEnabled(), false);
+    process.env.SUPPORT_INTERNAL_AUTO_PROCESS = 'true';
+    assert.equal(isInternalAutoProcessEnabled(), true);
+  } finally {
+    if (previous === undefined) delete process.env.SUPPORT_INTERNAL_AUTO_PROCESS;
+    else process.env.SUPPORT_INTERNAL_AUTO_PROCESS = previous;
+  }
+});
+
+test('audit: ghi và đọc lịch sử yêu cầu theo nhóm để đối chiếu', async () => {
+  const chatId = `-100999${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  await recordSupportAudit({
+    chat_id: chatId,
+    sender_name: 'Nguyễn HR',
+    role: 'HR',
+    action: 'OPS_REQUEST',
+    request: 'Bao nhiêu ứng viên hôm nay?',
+    result: '12 ứng viên',
+  });
+  await recordSupportAudit({
+    chat_id: chatId,
+    sender_name: 'Nguyễn HR',
+    role: 'HR',
+    action: 'TICKET_AUTO_PROCESS',
+    request: 'Lỗi chấm công',
+    result: 'Đã xử lý tự động (APPROVED)',
+    ticket_id: 'SUP-1',
+  });
+
+  const rows = await listSupportAudit({ chatId, limit: 10 });
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].action, 'TICKET_AUTO_PROCESS');
+  assert.equal(rows[0].ticket_id, 'SUP-1');
+  assert.equal(rows[1].action, 'OPS_REQUEST');
+  assert.ok(rows.every(row => row.audit_id && row.created_at && row.sender_name === 'Nguyễn HR'));
+
+  const onlyTickets = await listSupportAudit({ chatId, action: 'ticket_auto_process', limit: 10 });
+  assert.equal(onlyTickets.length, 1);
+  assert.equal(onlyTickets[0].ticket_id, 'SUP-1');
 });

@@ -44,6 +44,8 @@ SUPPORT_ADMIN_CHAT_IDS=123456789,987654321
 # SUPPORT_ADMIN_USER_IDS=123456789,987654321
 # Nhóm Nội bộ: chỉ Admin/HR/Kế toán/Giám đốc, bắt buộc chọn chức vụ + PIN:
 # SUPPORT_INTERNAL_GROUP_IDS=-1001234567890
+# Nhóm Nội bộ xử lý tự động, không chờ Admin duyệt (mặc định bật):
+# SUPPORT_INTERNAL_AUTO_PROCESS=1
 
 # --- AI (OpenAI-compatible, cần model đọc ảnh) ---
 OPENAI_API_KEY=sk-...
@@ -130,8 +132,35 @@ Trong nhóm này bot hoạt động khác nhóm hỗ trợ thường:
 - Người dùng chọn chức vụ rồi nhập **mã PIN** tương ứng.
 - PIN mặc định: **Admin `999999`**, **HR `393939`**, **Kế toán `686868`**, **Giám đốc `898989`**.
 - Sau khi nhập đúng PIN, bot **xóa ngay tin nhắn chứa PIN** (và tin hướng dẫn/cảnh báo sai) khỏi khung chat. Trong nhóm, bot cần quyền **Delete messages**; trong chat riêng bot luôn xóa được tin nhắn người dùng gửi tới.
+- Sau khi xác minh, bot hiển thị **“Bạn có yêu cầu gì?”** kèm ví dụ. Người dùng gõ yêu cầu bằng tiếng Việt, bot **tự xử lý ngay** — không cần Admin bấm duyệt.
 - Có thể đổi PIN bằng `SUPPORT_ACCESS_CODE_ADMIN`, `SUPPORT_ACCESS_CODE_HR`, `SUPPORT_ACCESS_CODE_FINANCE`, `SUPPORT_ACCESS_CODE_DIRECTOR`.
 - Nhân viên thường bấm "nhân viên" hoặc gửi nội dung khi chưa xác minh sẽ bị từ chối và được hướng dẫn sang nhóm hỗ trợ chung.
+
+#### Xử lý tự động + lịch sử đối chiếu
+
+- Mọi yêu cầu trong nhóm Nội bộ được xử lý tự động, **không chờ Admin duyệt**:
+  - Yêu cầu vận hành (tra cứu ứng viên, điểm AI, lịch PV, đặt lịch PV...) do trợ lý AI thực thi ngay.
+  - Báo lỗi phần mềm: ticket được tạo rồi **tự động duyệt**; nếu cấu hình GitHub thì tạo luôn nhánh + PR như luồng duyệt thủ công.
+- Đặt `SUPPORT_INTERNAL_AUTO_PROCESS=0` để tắt tự xử lý và quay lại luồng chờ Admin duyệt.
+- Mỗi yêu cầu đều được ghi vào bảng **`support_audit_log`**: ai gửi (tên + chức vụ + Telegram user ID), nội dung yêu cầu, thời điểm, kết quả và mã ticket (nếu có).
+- Xem lại ngay trong nhóm bằng **`/lichsu`** (10 yêu cầu gần nhất), hoặc API `GET /support/audit?limit=100&chatId=-1005636670982`.
+- Admin vẫn nhận tin **FYI** khi ticket được tự xử lý, nhưng không có nút Duyệt/Từ chối.
+
+#### Cú pháp gửi yêu cầu xử lý
+
+Sau khi xác minh PIN, gõ trực tiếp bằng tiếng Việt (hoặc dùng `/hoi <yêu cầu>` nếu bot chưa nhận ra):
+
+| Mục đích | Ví dụ cú pháp |
+| --- | --- |
+| Đếm / lọc ứng viên | `Bao nhiêu ứng viên đăng ký hôm nay có điểm 10/14?` |
+| Xem chi tiết ứng viên | `Xem chi tiết UV Nguyễn Văn A` |
+| Xem lịch phỏng vấn | `Lịch phỏng vấn ngày 10/12` |
+| Đặt lịch phỏng vấn | `Đặt lịch PV cho UV A ngày 10/12/2026 lúc 14h00` |
+| Báo lỗi phần mềm | `/baoloi` rồi mô tả lỗi + gửi ảnh |
+| Xem lịch sử yêu cầu | `/lichsu` |
+
+Muốn bổ sung một loại xử lý tự động mới (ví dụ duyệt phiếu, đổi ca, gửi thông báo), cần thêm **tool** tương ứng trong `services/support/ops-assistant.ts` (`OPS_TOOLS` + executor) rồi khai báo quyền ở `OPS_READ_ROLES` / `OPS_WRITE_ROLES`. Người dùng chỉ cần gõ yêu cầu tự nhiên; model sẽ tự chọn tool.
+
 
 #### Duyệt phiếu bù công ngay trong nhóm
 
@@ -163,6 +192,14 @@ Sau khi xác minh PIN, **Admin / HR / Giám đốc** có thể hỏi hoặc ra l
 - Tin nhắn báo lỗi phần mềm vẫn đi luồng ticket như cũ. Dùng `/baoloi` để chuyển hẳn sang báo lỗi, `/hoi <câu hỏi>` để buộc hỏi trợ lý vận hành.
 - Bot chỉ nhận câu hỏi tuyển dụng khi tin nhắn được reply/@mention hoặc có từ khóa liên quan (ứng viên, phỏng vấn, đặt lịch, điểm AI…), tránh chen ngang hội thoại thường.
 - Cần cấu hình `OPENAI_API_KEY` + model hỗ trợ function calling (mặc định `gpt-4o`). Nếu proxy không hỗ trợ tools, bot vẫn trả lời nhưng không truy cập được dữ liệu.
+
+**Kiểm tra nhanh sau khi deploy:**
+
+1. Trong nhóm Nội bộ gõ `/start` → bấm **Xác minh nội bộ** → chọn chức vụ → nhập PIN.
+2. Gõ thử: `Bao nhiêu ứng viên đăng ký hôm nay có điểm 10/14?` — bot trả lời ngay, không chờ duyệt.
+3. Gõ `/lichsu` — thấy đúng dòng vừa ghi (người hỏi, nội dung, thời gian, kết quả).
+4. Mở Admin web → **Sự cố hỗ trợ** → bảng **Lịch sử yêu cầu xử lý tự động** để đối chiếu.
+5. Báo lỗi thử bằng `/baoloi` → mô tả lỗi → `/gui`; bot phải trả thẻ **⚡ ĐÃ XỬ LÝ TỰ ĐỘNG** và ghi thêm một dòng lịch sử loại `TICKET_AUTO_PROCESS`.
 
 ### Kênh thông báo vận hành nhân sự (realtime)
 
@@ -252,10 +289,11 @@ Bot từ chối:
 
 ## 4. Dữ liệu lưu
 
-Hai bảng PostgreSQL riêng (tự tạo khi khởi động), không ảnh hưởng PostgresStore/đồng bộ Sheet:
+Ba bảng PostgreSQL riêng (tự tạo khi khởi động), không ảnh hưởng PostgresStore/đồng bộ Sheet:
 
 - `support_tickets` — ticket + hội thoại + chẩn đoán AI + trạng thái + link PR.
 - `support_sessions` — trạng thái hội thoại Telegram theo chat/nhóm.
+- `support_audit_log` — lịch sử yêu cầu xử lý tự động (ai hỏi, hỏi gì, kết quả, mã ticket).
 
 Kết nối DB dùng **`SUPPORT_DATABASE_URL`** (ví dụ `postgresql://ubm:matkhau@postgres:5432/ubm_hr`). Không đặt `DATABASE_URL` chỉ để lưu ticket, vì biến đó sẽ chuyển toàn bộ ứng dụng sang PostgreSQL thay vì Google Sheets.
 
@@ -273,6 +311,7 @@ Tất cả yêu cầu Bearer token Admin/Director/IT (trừ webhook):
 | GET | `/support/status` | Trạng thái cấu hình + số lượng ticket |
 | GET | `/support/tickets?status=&limit=` | Danh sách ticket |
 | GET | `/support/tickets/:id` | Chi tiết ticket |
+| GET | `/support/audit?chatId=&action=&limit=` | Lịch sử yêu cầu xử lý tự động |
 | POST | `/support/tickets/:id/approve` | Duyệt + tạo PR (`{ note }`) |
 | POST | `/support/tickets/:id/reject` | Từ chối (`{ reason }`) |
 | GET | `/support/attachments/:ticketId/:fileName` | Tải ảnh (có kiểm tra quyền) |
@@ -284,7 +323,11 @@ Tất cả yêu cầu Bearer token Admin/Director/IT (trừ webhook):
 | Lệnh | Tác dụng |
 |---|---|
 | `/start` | Bắt đầu / chọn vai trò |
-| `/gui` | Gửi ngay Admin khi đã mô tả đủ |
+| `/hoi <yêu cầu>` | Gửi yêu cầu xử lý tự động (nhóm Nội bộ) |
+| `/yeucau <yêu cầu>` | Cách gọi khác của `/hoi` |
+| `/baoloi` | Chuyển sang báo lỗi phần mềm |
+| `/gui` | Gửi ngay khi đã mô tả đủ |
+| `/lichsu` | Xem lịch sử yêu cầu đã xử lý (nhóm Nội bộ) |
 | `/trangthai` | Xem trạng thái ticket gần nhất |
 | `/huy` | Hủy phiên hiện tại |
 | `/help` | Hướng dẫn |
