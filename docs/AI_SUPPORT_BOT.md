@@ -247,6 +247,23 @@ SUPPORT_HR_FEED_ENABLED=1
 - **Nhân viên bắt đầu / kết thúc thử việc** (chuyển chính thức).
 - **Lịch làm việc được phát hành** theo chi nhánh/tuần.
 
+Mỗi thẻ trong nhóm được trình bày theo cùng một bố cục để đọc nhanh trên điện thoại:
+
+```
+🤖 UBM HR · Thông báo vận hành
+━━━━━━━━━━━━━━━
+🔁 Tiêu đề thẻ
+<blockquote>
+👤 Nhãn: Giá trị
+🕘 Ca / ngày / chi nhánh
+📌 Trạng thái
+🆔 Mã phiếu
+</blockquote>
+🕒 Thời điểm · Nhóm sự kiện
+```
+
+Riêng phiếu đổi ca / nhường ca luôn ghi rõ **ai gửi – ai nhận – ca nào – ngày nào – chi nhánh nào – trạng thái – mã phiếu**, không còn câu tóm tắt chung chung.
+
 Lưu ý:
 
 - Chỉ cần bot là thành viên nhóm; không cần bật privacy mode hay thêm nhóm này vào `SUPPORT_SUPPORT_GROUP_IDS`.

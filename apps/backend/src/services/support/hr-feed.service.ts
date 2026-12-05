@@ -31,12 +31,21 @@ export type HrFeedCategory =
   | 'SCHEDULE'
   | 'SYSTEM';
 
+export interface HrFeedField {
+  /** Nhãn hiển thị, VD "Người nhận ca". */
+  label: string;
+  /** Giá trị plain text (sẽ được escape HTML). */
+  value?: string | number | null | undefined | false;
+}
+
 export interface HrFeedEvent {
   category: HrFeedCategory;
   /** Tiêu đề ngắn, không cần HTML. */
   title: string;
   /** Các dòng mô tả (plain text, sẽ được escape HTML). */
   lines?: Array<string | null | undefined | false>;
+  /** Các cặp nhãn/giá trị hiển thị thành từng dòng rõ ràng. */
+  fields?: HrFeedField[];
   /** Nhân viên/ứng viên liên quan. */
   person?: { name?: string; code?: string; branch?: string } | null;
   branch?: string;
@@ -98,13 +107,23 @@ export function buildHrFeedMessage(event: HrFeedEvent): string {
   const branch = event.person?.branch || event.branch;
   if (branch) card.push(`🏬 ${escapeHtml(branch)}`);
 
+  // Cặp nhãn/giá trị: mỗi dòng một mục, nhãn in đậm để quét nhanh trên điện thoại.
+  for (const field of event.fields || []) {
+    if (!field) continue;
+    const value = field.value;
+    if (value === null || value === undefined || value === false || value === '') continue;
+    const label = String(field.label || '').trim();
+    const text = escapeHtml(String(value));
+    card.push(label ? `<b>${escapeHtml(label)}:</b> ${text}` : text);
+  }
+
   for (const line of event.lines || []) {
-    if (line) card.push(escapeHtml(line));
+    if (line) card.push(escapeHtml(String(line)));
   }
 
   return [
     '🤖 <b>UBM HR</b> · <i>Thông báo vận hành</i>',
-    '',
+    '━━━━━━━━━━━━━━━',
     `${meta.icon} <b>${escapeHtml(event.title)}</b>`,
     card.length ? `<blockquote>${card.join('\n')}</blockquote>` : '',
     '',
@@ -263,11 +282,27 @@ export function notifyHrFeedFromNotification(notif: {
 
   const meta = notif.metadata || {};
   const identity = meta.swapId || meta.leaveId || meta.adjustmentId || meta.employeeId || meta.submissionId || '';
+  // Các route có thể gửi kèm `metadata.hrFeed` để thẻ Telegram hiển thị đầy đủ
+  // người liên quan, ca, chi nhánh, trạng thái… thay vì chỉ 1 dòng message.
+  const rich = meta.hrFeed && typeof meta.hrFeed === 'object' ? meta.hrFeed : null;
+  const richLines = Array.isArray(rich?.lines)
+    ? rich.lines.filter((line: any) => line !== null && line !== undefined && line !== false && line !== '')
+    : null;
+  const richFields = Array.isArray(rich?.fields) ? rich.fields : null;
+  const fallbackMessage = String(notif.message || '').trim();
+  // Thẻ đã có fields chi tiết thì không chèn thêm câu tóm tắt chung (tránh trùng ý).
+  const lines = richLines && richLines.length > 0
+    ? richLines
+    : (richFields && richFields.length > 0 ? [] : (fallbackMessage ? [fallbackMessage] : []));
   notifyHrFeed({
-    category,
-    title: String(notif.title || 'Thông báo nhân sự'),
-    lines: [String(notif.message || '')].filter(Boolean),
-    dedupeKey: `notif:${type}:${identity}:${String(notif.title || '').slice(0, 60)}`,
+    category: (rich?.category as HrFeedCategory) || category,
+    title: String(rich?.title || notif.title || 'Thông báo nhân sự'),
+    person: rich?.person || undefined,
+    branch: rich?.branch || undefined,
+    fields: richFields || undefined,
+    lines,
+    occurredAt: rich?.occurredAt,
+    dedupeKey: String(rich?.dedupeKey || `notif:${type}:${identity}:${String(notif.title || '').slice(0, 60)}`),
   });
 }
 

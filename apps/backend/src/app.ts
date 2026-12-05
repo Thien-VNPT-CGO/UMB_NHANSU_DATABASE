@@ -284,7 +284,7 @@ import {
   requireRole,
   enforceBranchScope,
 } from './middlewares/rbac.middleware.js';
-import { BRANCHES, ERROR_CODES, shiftCodesForGroup, shiftHoursOf, isBranchScheduleHidden, isSaleGroup, normalizePayrollBatch, toVietnameseErrorMessage } from '@ubm/shared';
+import { BRANCHES, ERROR_CODES, shiftCodesForGroup, shiftHoursOf, shiftLabel, isBranchScheduleHidden, isSaleGroup, normalizePayrollBatch, toVietnameseErrorMessage } from '@ubm/shared';
 import { SHEETS_DEFINITIONS } from './services/google-sheets-sync.service.js';
 import {
   addDaysIso,
@@ -1889,6 +1889,112 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     // Kênh Telegram "Thông báo vận hành Nhân sự": chuyển các thông báo
     // đổi ca / nghỉ / điểm danh / bù công sang nhóm realtime.
     try { notifyHrFeedFromNotification(notif); } catch { /* non-fatal */ }
+  };
+
+  // ---------------------------------------------------------------------
+  // Tiện ích soạn thẻ Telegram "Thông báo vận hành" đầy đủ thông tin.
+  // Các route truyền `metadata.hrFeed = { title, fields, ... }` để thẻ hiển
+  // thị đúng người/ca/chi nhánh/trạng thái thay vì chỉ một câu tóm tắt.
+  // ---------------------------------------------------------------------
+  type HrFeedFieldLike = { label: string; value?: string | number | null | false };
+
+  const hrFeedDateLabel = (value?: unknown): string => {
+    const raw = String(value || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return String(value || '').trim();
+    const [year, month, day] = raw.split('-');
+    return `${day}/${month}/${year}`;
+  };
+
+  const hrFeedEmployeeLabel = (emp: any, fallbackId?: string): string => {
+    const name = String(emp?.full_name || emp?.employee_name || emp?.name || '').trim();
+    const code = String(emp?.employee_code || emp?.code || '').trim();
+    if (name && code) return `${name} (${code})`;
+    if (name) return name;
+    if (code) return code;
+    return String(fallbackId || '').trim();
+  };
+
+  const hrFeedBranchLabel = async (branchId?: unknown): Promise<string> => {
+    const raw = String(branchId || '').trim();
+    if (!raw) return '';
+    try {
+      const branches = await adapter.getBranches().catch(() => [] as any[]);
+      const hit = (branches || []).find((branch: any) =>
+        canonicalBranchId(branch?.id ?? branch?.branch_id ?? '') === canonicalBranchId(raw));
+      const name = String(hit?.name || '').trim();
+      return name && name !== raw ? `${name} (${raw})` : raw;
+    } catch {
+      return raw;
+    }
+  };
+
+  const hrFeedShiftValue = async (shift: any, emp?: any): Promise<string> => {
+    if (!shift) return '';
+    const code = String(shift.shift_code || '').toUpperCase();
+    const label = code ? (shiftLabel(code, emp?.group) || code) : '';
+    const date = hrFeedDateLabel(shift.date);
+    const branch = await hrFeedBranchLabel(shift.branch_id);
+    return [label, date, branch].filter(Boolean).join(' · ');
+  };
+
+  const hrFeedLeaveTypeLabel = (leaveType?: unknown): string => {
+    const type = String(leaveType || '').toUpperCase();
+    if (type === 'DOT_XUAT') return 'Nghỉ đột xuất';
+    if (type === 'HANG_TUAN') return 'Nghỉ OFF tuần';
+    if (type === 'THU_VIEC') return 'Nghỉ thử việc';
+    return type || 'Nghỉ phép';
+  };
+
+  /**
+   * Thẻ chi tiết cho phiếu đổi ca / nhường ca / hỗ trợ chi nhánh.
+   * Luôn nói rõ: ai gửi, ai nhận, ca nào – ngày nào – chi nhánh nào, mã phiếu.
+   */
+  const buildSwapHrFeedFields = async (
+    swap: any,
+    opts?: { statusText?: string; actorLabel?: string; actor?: any }
+  ): Promise<HrFeedFieldLike[]> => {
+    if (!swap) return [];
+    const kind = String(swap.swap_kind || 'EMPLOYEE_SWAP');
+    const [requester, target, requesterShift, targetShift] = await Promise.all([
+      swap.requester_id ? employeesService.getEmployee(String(swap.requester_id)).catch(() => null) : Promise.resolve(null),
+      swap.target_employee_id ? employeesService.getEmployee(String(swap.target_employee_id)).catch(() => null) : Promise.resolve(null),
+      swap.requester_assignment_id ? adapter.getShiftById(String(swap.requester_assignment_id)).catch(() => null) : Promise.resolve(null),
+      swap.target_assignment_id ? adapter.getShiftById(String(swap.target_assignment_id)).catch(() => null) : Promise.resolve(null),
+    ]);
+    const fields: HrFeedFieldLike[] = [];
+    const requesterLabel = hrFeedEmployeeLabel(requester, swap.requester_id);
+    const targetLabel = hrFeedEmployeeLabel(target, swap.target_employee_id);
+
+    if (kind === 'HR_SUPPORT') {
+      const supportCode = String(swap.support_shift_code || requesterShift?.shift_code || '').toUpperCase();
+      const supportLabel = supportCode ? (shiftLabel(supportCode, requester?.group) || supportCode) : '';
+      const supportDate = hrFeedDateLabel(swap.support_date || requesterShift?.date);
+      const supportBranch = await hrFeedBranchLabel(swap.support_branch_id || requesterShift?.branch_id);
+      fields.push({ label: '👤 Người nhường ca', value: requesterLabel || swap.requester_id });
+      fields.push({ label: '👤 Người nhận hỗ trợ', value: targetLabel || swap.target_employee_id || 'Chưa chỉ định' });
+      fields.push({ label: '🕘 Ca hỗ trợ', value: [supportLabel, supportDate, supportBranch].filter(Boolean).join(' · ') });
+    } else if (kind === 'HR_DISPATCH') {
+      fields.push({ label: '👤 Người cần người làm thay', value: requesterLabel || swap.requester_id });
+      fields.push({ label: '👤 Người nhận ca', value: targetLabel || swap.target_employee_id || 'Chưa có (mở cho chi nhánh)' });
+      fields.push({ label: '🕘 Ca cần làm thay', value: await hrFeedShiftValue(requesterShift, requester) });
+    } else {
+      fields.push({ label: '👤 Người gửi', value: requesterLabel || swap.requester_id });
+      fields.push({ label: '👤 Người nhận đổi', value: targetLabel || swap.target_employee_id || 'Chưa chỉ định' });
+      fields.push({ label: '🕘 Ca người gửi nhường', value: await hrFeedShiftValue(requesterShift, requester) });
+      if (targetShift) {
+        fields.push({ label: '🕘 Ca người nhận nhường', value: await hrFeedShiftValue(targetShift, target) });
+      }
+    }
+
+    const reason = String(swap.rejection_reason || swap.reason || '').trim();
+    if (reason) fields.push({ label: '📝 Lý do', value: reason });
+    if (opts?.statusText) fields.push({ label: '📌 Trạng thái', value: opts.statusText });
+    if (opts?.actorLabel) {
+      const actorText = hrFeedEmployeeLabel(opts.actor, opts.actorLabel);
+      if (actorText) fields.push({ label: '🖊️ Người xử lý', value: actorText });
+    }
+    if (swap.swap_id) fields.push({ label: '🆔 Mã phiếu', value: String(swap.swap_id) });
+    return fields.filter(field => field.value !== null && field.value !== undefined && field.value !== false && field.value !== '');
   };
 
   // Ping siêu nhẹ cho UptimeRobot/monitor: KHÔNG chạm adapter/database/Sheets,
@@ -5754,12 +5860,33 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const emp = await employeesService.getEmployee(employeeId).catch(() => null);
       // Lịch OFF tuần tự động ghi nhận — không gửi phiếu duyệt. Chỉ báo đơn đột xuất.
       if (result.result.leave_type === 'DOT_XUAT') {
+        const leave: any = result.result;
+        const leaveBranch = await hrFeedBranchLabel(leave.branch_id || (emp as any)?.default_branch_id);
+        const isEmergency = /\[NGHỈ KHẨN CẤP\]/i.test(String(leave.reason || ''));
+        const leaveCreateFields: HrFeedFieldLike[] = [
+          { label: '👤 Nhân viên', value: hrFeedEmployeeLabel(emp, employeeId) },
+          { label: '🗓️ Ngày nghỉ', value: hrFeedDateLabel(leave.requested_date) },
+          { label: '📂 Loại đơn', value: hrFeedLeaveTypeLabel(leave.leave_type) },
+          { label: '🏬 Chi nhánh', value: leaveBranch },
+          { label: '📝 Lý do', value: String(leave.reason || '').trim() },
+          { label: '📌 Trạng thái', value: 'Chờ HR/Store duyệt' },
+          { label: '🆔 Mã phiếu', value: leave.request_id },
+        ];
         broadcastNotification({
           type: 'LEAVE',
-          title: '📝 Đơn Xin Nghỉ Phép Mới',
-          message: `${emp?.full_name || 'Nhân viên'} vừa nộp đơn xin nghỉ đột xuất ngày ${result.result.requested_date}. Lý do: ${result.result.reason || 'Việc cá nhân'}`,
+          title: isEmergency ? '🚨 Báo Nghỉ Khẩn Cấp' : '📝 Đơn Xin Nghỉ Phép Mới',
+          message: `${emp?.full_name || 'Nhân viên'} vừa nộp đơn xin nghỉ đột xuất ngày ${leave.requested_date}. Lý do: ${leave.reason || 'Việc cá nhân'}`,
           linkTab: 'hr-leave',
-          metadata: { leaveId: result.result.request_id, employeeId },
+          metadata: {
+            leaveId: leave.request_id,
+            employeeId,
+            hrFeed: {
+              category: 'OFF',
+              title: isEmergency ? 'Báo Nghỉ Khẩn Cấp' : 'Đơn Xin Nghỉ Phép Mới',
+              fields: leaveCreateFields.filter(field => field.value !== null && field.value !== undefined && field.value !== false && field.value !== ''),
+              dedupeKey: `leave-create:${leave.request_id}`,
+            },
+          },
           targetRoles: ['ADMIN', 'HR', 'STORE'],
         });
       }
@@ -5795,12 +5922,33 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         target_id: req.params.id,
       });
       broadcastUpdate('leaves', { action: 'review', leave: result.result });
+      const leaveBranch = await hrFeedBranchLabel(reviewed.branch_id || (leaveEmp as any)?.default_branch_id);
+      const leaveFields: HrFeedFieldLike[] = [
+        { label: '👤 Nhân viên', value: hrFeedEmployeeLabel(leaveEmp, reviewed.employee_id) },
+        { label: '🗓️ Ngày nghỉ', value: hrFeedDateLabel(reviewed.requested_date) },
+        { label: '📂 Loại đơn', value: hrFeedLeaveTypeLabel(reviewed.leave_type) },
+        { label: '🏬 Chi nhánh', value: leaveBranch },
+        { label: '📝 Lý do', value: String(reviewed.reason || '').trim() },
+        { label: '📌 Trạng thái', value: status === 'APPROVED' ? 'Đã duyệt' : 'Từ chối' },
+        { label: '🖊️ Người duyệt', value: reviewerName },
+        { label: '💬 Ghi chú', value: String(note || '').trim() },
+        { label: '🆔 Mã phiếu', value: reviewed.request_id || req.params.id },
+      ];
       broadcastNotification({
         type: 'LEAVE',
         title: result.result.status === 'APPROVED' ? '✅ Đã Phê Duyệt Đơn Nghỉ' : '❌ Đã Từ Chối Đơn Nghỉ',
         message: `Đơn nghỉ ngày ${String(reviewed.requested_date || '').slice(0, 10)} của ${(leaveEmp as any)?.full_name || reviewed.employee_id} đã được ${reviewerName} ${verdict}${note ? ` — Lý do: ${note}` : ''}.`,
         linkTab: 'hr-leave',
-        metadata: { leaveId: req.params.id, status: result.result.status },
+        metadata: {
+          leaveId: req.params.id,
+          status: result.result.status,
+          hrFeed: {
+            category: 'OFF',
+            title: result.result.status === 'APPROVED' ? 'Đã Phê Duyệt Đơn Nghỉ' : 'Đã Từ Chối Đơn Nghỉ',
+            fields: leaveFields.filter(field => field.value !== null && field.value !== undefined && field.value !== false && field.value !== ''),
+            dedupeKey: `leave-review:${req.params.id}:${status}`,
+          },
+        },
         targetRoles: ['ADMIN', 'HR', 'STORE'],
       });
       res.json(result);
@@ -5818,12 +5966,25 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       });
       broadcastUpdate('swaps', { action: 'create', swap: result.result });
       const requester = await employeesService.getEmployee(requesterId).catch(() => null);
+      const swap: any = (result as any)?.result ?? result;
+      const swapFields = await buildSwapHrFeedFields(swap, {
+        statusText: 'Chờ đồng nghiệp xác nhận',
+      });
+      const isTwoWay = !!swap?.target_assignment_id;
       broadcastNotification({
         type: 'SWAP',
-        title: '🤝 Yêu Cầu Đổi Ca / Nhận Ca Mới',
+        title: isTwoWay ? '🤝 Yêu Cầu Tráo Đổi Ca Mới' : '🤝 Yêu Cầu Nhờ Làm Thay Ca',
         message: `${requester?.full_name || 'Nhân viên'} vừa tạo yêu cầu đổi ca trực.`,
         linkTab: 'hr-schedule',
-        metadata: { swapId: result.result.swap_id },
+        metadata: {
+          swapId: swap?.swap_id,
+          hrFeed: {
+            category: 'SHIFT',
+            title: isTwoWay ? 'Yêu Cầu Tráo Đổi Ca Mới' : 'Yêu Cầu Nhờ Làm Thay Ca',
+            fields: swapFields,
+            dedupeKey: `swap-create:${swap?.swap_id || ''}`,
+          },
+        },
         targetRoles: ['ADMIN', 'HR', 'STORE'],
       });
       res.json(result);
@@ -5871,12 +6032,26 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         actorId: req.user!.id,
       });
       broadcastUpdate('swaps', { action: 'dispatch', swap: result });
+      const dispatchSwap: any = (result as any)?.result ?? result;
+      const dispatchFields = await buildSwapHrFeedFields(dispatchSwap, {
+        statusText: 'Đang mở — chờ nhân viên trong chi nhánh nhận ca',
+        actorLabel: req.user!.fullName || req.user!.id,
+      });
       broadcastNotification({
         type: 'SWAP',
         title: '🚀 HR Cần Người Làm Thay Ca',
         message: `${(requester as any)?.full_name || 'Nhân viên'} cần người làm thay ca. Nhận ca hưởng lương theo ca!`,
         linkTab: 'hr-schedule',
-        metadata: { swapId: (result as any)?.result?.swap_id, branchId },
+        metadata: {
+          swapId: dispatchSwap?.swap_id,
+          branchId,
+          hrFeed: {
+            category: 'SHIFT',
+            title: 'HR Cần Người Làm Thay Ca',
+            fields: dispatchFields,
+            dedupeKey: `swap-dispatch:${dispatchSwap?.swap_id || ''}`,
+          },
+        },
         targetRoles: ['ADMIN', 'HR', 'STORE', 'EMPLOYEE'],
       });
       res.json(result);
@@ -5901,12 +6076,24 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const swRes: any = (result as any)?.result ?? result;
       const owner = await employeesService.getEmployee((swRes as any)?.requester_id).catch(() => null);
       broadcastUpdate('swaps', { action: 'support', swap: result });
+      const supportFields = await buildSwapHrFeedFields(swRes, {
+        statusText: 'Chờ nhân viên nhận hỗ trợ xác nhận',
+        actorLabel: req.user!.fullName || req.user!.id,
+      });
       broadcastNotification({
         type: 'SWAP',
         title: '🆘 HR Điều Hỗ Trợ Chi Nhánh',
         message: `${(owner as any)?.full_name || 'Nhân viên'} nhường ${swRes?.support_shift_code} ngày ${String(swRes?.support_date || '').slice(0, 10)} (${(swRes as any)?.support_branch_id}) — ${(target as any)?.full_name || req.body.targetEmployeeId} làm thay. Chờ xác nhận!`,
         linkTab: 'hr-swap',
-        metadata: { swapId: (result as any)?.result?.swap_id },
+        metadata: {
+          swapId: swRes?.swap_id,
+          hrFeed: {
+            category: 'SHIFT',
+            title: 'HR Điều Hỗ Trợ Chi Nhánh',
+            fields: supportFields,
+            dedupeKey: `swap-support:${swRes?.swap_id || ''}`,
+          },
+        },
         targetRoles: ['ADMIN', 'HR', 'STORE'],
       });
       res.json(result);
@@ -5923,16 +6110,44 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       const swRes: any = (result as any)?.result ?? result;
       const autoDone = req.body.accept && swRes?.status === 'APPROVED';
       const isSupport = (swRes as any)?.swap_kind === 'HR_SUPPORT';
+      const partnerEmp = partnerId ? await employeesService.getEmployee(partnerId).catch(() => null) : null;
+      const partnerLabel = hrFeedEmployeeLabel(partnerEmp, partnerId);
+      const isTwoWay = !!swRes?.target_assignment_id;
+      const title = req.body.accept
+        ? (isSupport
+          ? 'Nhân Viên Đã Nhận Hỗ Trợ Chi Nhánh'
+          : autoDone ? 'Đồng Nghiệp Đã Nhận Đổi Ca' : 'Đồng Nghiệp Đã Đồng Ý Đổi Ca')
+        : 'Đồng Nghiệp Từ Chối Đổi Ca';
+      const statusText = req.body.accept
+        ? (isSupport
+          ? `Hoàn tất — ca đã chuyển sang ${partnerLabel || 'nhân viên nhận hỗ trợ'}`
+          : autoDone
+            ? (isTwoWay
+              ? 'Hoàn tất — 2 ca đã hoán đổi người trực'
+              : `Hoàn tất — ca đã chuyển sang ${partnerLabel || 'người nhận'}`)
+            : 'Đã đồng ý — chờ Store duyệt')
+        : 'Từ chối — ca giữ nguyên với người gửi';
+      const respondFields = await buildSwapHrFeedFields(swRes, { statusText });
       broadcastNotification({
         type: 'SWAP',
         title: req.body.accept ? (isSupport ? '🆘 NV Đã Nhận Hỗ Trợ Chi Nhánh' : '🤝 Đồng Nghiệp Đã Nhận Đổi Ca') : '⚠️ Đồng Nghiệp Từ Chối Đổi Ca',
         message: autoDone
           ? (isSupport
-            ? `Hỗ trợ chi nhánh #${req.params.id} đã hoàn tất: ca ${swRes?.support_shift_code} ngày ${String(swRes?.support_date || '').slice(0, 10)} tại ${(swRes as any)?.support_branch_id} đã chuyển sang nhân viên nhận hỗ trợ.`
-            : `Tráo đổi ca #${req.params.id} đã tự hoàn tất: 2 ca hoán đổi người trực ngay (không cần HR duyệt).`)
-          : `Yêu cầu đổi ca #${req.params.id} đã được phản hồi: ${req.body.accept ? 'Đồng ý, chờ Store duyệt' : 'Từ chối'}.`,
+            ? `Hỗ trợ chi nhánh #${req.params.id} đã hoàn tất: ca ${swRes?.support_shift_code} ngày ${String(swRes?.support_date || '').slice(0, 10)} tại ${(swRes as any)?.support_branch_id} đã chuyển sang ${partnerLabel || 'nhân viên nhận hỗ trợ'}.`
+            : (isTwoWay
+              ? `Tráo đổi ca #${req.params.id} đã tự hoàn tất: 2 ca hoán đổi người trực ngay (không cần HR duyệt).`
+              : `Yêu cầu đổi ca #${req.params.id} đã hoàn tất: ca đã chuyển sang ${partnerLabel || 'người nhận'}.`))
+          : `Yêu cầu đổi ca #${req.params.id} đã được ${partnerLabel || 'người nhận'} phản hồi: ${req.body.accept ? 'Đồng ý, chờ Store duyệt' : 'Từ chối'}.`,
         linkTab: 'hr-schedule',
-        metadata: { swapId: req.params.id },
+        metadata: {
+          swapId: req.params.id,
+          hrFeed: {
+            category: 'SHIFT',
+            title,
+            fields: respondFields,
+            dedupeKey: `swap-respond:${req.params.id}:${req.body.accept ? 'accept' : 'reject'}`,
+          },
+        },
         targetRoles: ['ADMIN', 'HR', 'STORE', 'EMPLOYEE'],
       });
       res.json(result);
@@ -5962,12 +6177,27 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         req.body.reason
       );
       broadcastUpdate('swaps', { action: 'approve', swap: result });
+      const approvedSwap: any = (result as any)?.result ?? result;
+      const approvedFields = await buildSwapHrFeedFields(approvedSwap, {
+        statusText: req.body.accept
+          ? 'Đã duyệt — ca đã được chuyển theo phiếu'
+          : 'Đã bác bỏ — ca giữ nguyên',
+        actorLabel: req.user!.fullName || req.user!.id,
+      });
       broadcastNotification({
         type: 'SWAP',
         title: req.body.accept ? '🎉 Đã Duyệt Đổi Ca Thành Công' : '❌ Đã Bác Bỏ Yêu Cầu Đổi Ca',
         message: `Quản lý đã ${req.body.accept ? 'phê duyệt' : 'từ chối'} đổi ca #${req.params.id}.`,
         linkTab: 'hr-schedule',
-        metadata: { swapId: req.params.id },
+        metadata: {
+          swapId: req.params.id,
+          hrFeed: {
+            category: 'SHIFT',
+            title: req.body.accept ? 'Đã Duyệt Đổi Ca Thành Công' : 'Đã Bác Bỏ Yêu Cầu Đổi Ca',
+            fields: approvedFields,
+            dedupeKey: `swap-approve:${req.params.id}:${req.body.accept ? 'approve' : 'reject'}`,
+          },
+        },
         targetRoles: ['ADMIN', 'HR', 'STORE', 'EMPLOYEE'],
       });
       res.json(result);
@@ -6947,12 +7177,33 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       broadcastUpdate('leaves', { action: 'create', leave: result.result });
       // Lịch OFF tuần tự động ghi nhận — không gửi phiếu duyệt. Chỉ báo đơn đột xuất.
       if (result.result.leave_type === 'DOT_XUAT') {
+        const leave: any = result.result;
+        const leaveBranch = await hrFeedBranchLabel(leave.branch_id || (emp as any)?.default_branch_id);
+        const isEmergency = /\[NGHỈ KHẨN CẤP\]/i.test(String(leave.reason || ''));
+        const leaveCreateFields: HrFeedFieldLike[] = [
+          { label: '👤 Nhân viên', value: hrFeedEmployeeLabel(emp, employeeId) },
+          { label: '🗓️ Ngày nghỉ', value: hrFeedDateLabel(leave.requested_date) },
+          { label: '📂 Loại đơn', value: hrFeedLeaveTypeLabel(leave.leave_type) },
+          { label: '🏬 Chi nhánh', value: leaveBranch },
+          { label: '📝 Lý do', value: String(leave.reason || '').trim() },
+          { label: '📌 Trạng thái', value: 'Chờ HR/Store duyệt' },
+          { label: '🆔 Mã phiếu', value: leave.request_id },
+        ];
         broadcastNotification({
           type: 'LEAVE',
-          title: '📝 Đơn Xin Nghỉ Phép Mới',
-          message: `${emp?.full_name || 'Nhân viên'} vừa nộp đơn xin nghỉ đột xuất ngày ${result.result.requested_date}. Lý do: ${result.result.reason || 'Việc cá nhân'}`,
+          title: isEmergency ? '🚨 Báo Nghỉ Khẩn Cấp' : '📝 Đơn Xin Nghỉ Phép Mới',
+          message: `${emp?.full_name || 'Nhân viên'} vừa nộp đơn xin nghỉ đột xuất ngày ${leave.requested_date}. Lý do: ${leave.reason || 'Việc cá nhân'}`,
           linkTab: 'hr-leave',
-          metadata: { leaveId: result.result.request_id, employeeId },
+          metadata: {
+            leaveId: leave.request_id,
+            employeeId,
+            hrFeed: {
+              category: 'OFF',
+              title: isEmergency ? 'Báo Nghỉ Khẩn Cấp' : 'Đơn Xin Nghỉ Phép Mới',
+              fields: leaveCreateFields.filter(field => field.value !== null && field.value !== undefined && field.value !== false && field.value !== ''),
+              dedupeKey: `leave-create:${leave.request_id}`,
+            },
+          },
           targetRoles: ['ADMIN', 'HR', 'STORE'],
         });
       }
@@ -6994,15 +7245,23 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       try {
         const dates = [...new Set([day1, day2].map(value => String(value || '').slice(0, 10)).filter(Boolean))]
           .map(value => value.split('-').reverse().join('/'));
+        const branchLabel = await hrFeedBranchLabel(branchId);
+        const leaveIds = ((result.result as any)?.leaves || [])
+          .map((leave: any) => String(leave?.request_id || '').trim())
+          .filter(Boolean);
         notifyHrFeed({
           category: 'OFF',
           title: 'Đăng ký lịch OFF tuần',
           person: {
             name: (emp as any)?.full_name,
             code: (emp as any)?.employee_code,
-            branch: branchId,
+            branch: branchLabel,
           },
-          lines: [dates.length ? `🗓️ Ngày OFF: ${dates.join(', ')}` : ''],
+          fields: [
+            { label: '🗓️ Ngày OFF', value: dates.join(', ') },
+            { label: '📌 Trạng thái', value: 'Đã ghi nhận lịch OFF tuần' },
+            { label: '🆔 Mã phiếu', value: leaveIds.join(', ') },
+          ],
           dedupeKey: `weekly-off:${employeeId}:${dates.join(',')}`,
         });
       } catch { /* non-fatal */ }
@@ -7472,19 +7731,29 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
             : /LOI_GPS/i.test(reason) ? 'Lỗi GPS'
               : /BU_CONG_NGAY/i.test(reason) ? 'Bù công ngày'
                 : 'Bổ sung công';
+        const adjShift: any = result?.assignment_id
+          ? await adapter.getShiftById(String(result.assignment_id)).catch(() => null)
+          : null;
+        const adjBranch = await hrFeedBranchLabel(result?.branch_id || (adjEmp as any)?.default_branch_id);
+        const incidentDate = hrFeedDateLabel(
+          req.body.incidentDate || req.body.incident_date || adjShift?.date || result?.incident_date
+        );
+        const adjFields: HrFeedFieldLike[] = [
+          { label: '🏬 Chi nhánh', value: adjBranch },
+          { label: '🕘 Ca / ngày sự cố', value: await hrFeedShiftValue(adjShift, adjEmp) || incidentDate },
+          { label: '⏱️ Số phút đề nghị', value: result?.minutes_requested },
+          { label: '📝 Lý do', value: reason },
+          { label: '📌 Trạng thái', value: 'Chờ HR/Store duyệt' },
+          { label: '🆔 Mã phiếu', value: result?.adjustment_id },
+        ];
         notifyHrFeed({
           category: 'MISSED_PUNCH',
           title: `Phiếu ${kind.toLowerCase()} mới`,
           person: {
             name: (adjEmp as any)?.full_name,
             code: (adjEmp as any)?.employee_code,
-            branch: result?.branch_id || (adjEmp as any)?.default_branch_id,
           },
-          lines: [
-            result?.minutes_requested ? `⏱️ Số phút đề nghị: ${result.minutes_requested}` : '',
-            reason ? `📝 Lý do: ${reason}` : '',
-            result?.adjustment_id ? `🆔 Mã phiếu: ${result.adjustment_id}` : '',
-          ],
+          fields: adjFields.filter(field => field.value !== null && field.value !== undefined && field.value !== false && field.value !== ''),
           dedupeKey: `adjustment:${result?.adjustment_id || `${employeeId}:${reason}`}`,
         });
       } catch { /* non-fatal */ }
