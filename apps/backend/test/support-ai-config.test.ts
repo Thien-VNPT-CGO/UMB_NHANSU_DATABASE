@@ -86,6 +86,12 @@ test('getAiBaseUrl/getAiModel: chỉ có key Gemini thì tự nhận diện', ()
     assert.equal(isGeminiEndpoint(), true);
     assert.equal(getAiModel(), GEMINI_DEFAULT_MODEL);
   });
+  // Key Gemini mới (Google AI Studio) có dạng "AQ....".
+  withEnv({ SUPPORT_AI_API_KEY: 'AQ.Ab8RN6JexampleKeyForTest1234567890' }, () => {
+    assert.equal(getAiBaseUrl(), GEMINI_OPENAI_BASE_URL);
+    assert.equal(isGeminiEndpoint(), true);
+    assert.equal(getAiModel(), GEMINI_DEFAULT_MODEL);
+  });
   withEnv({ OPENAI_API_KEY: 'sk-openai' }, () => {
     assert.equal(getAiBaseUrl(), 'https://api.openai.com/v1');
     assert.equal(isGeminiEndpoint(), false);

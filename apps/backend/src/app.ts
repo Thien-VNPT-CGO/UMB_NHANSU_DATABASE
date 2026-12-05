@@ -102,6 +102,8 @@ import { contractKeyOf } from './utils/contracts.js';
 import { PayrollService, financeSheetsSyncState } from './services/payroll.service.js';
 import { NotificationsService } from './services/notifications.service.js';
 import { createSupportBotService, listSupportAudit, recordSupportError } from './services/support/index.js';
+import { createEmployeeTicketService } from './services/support/employee-ticket.service.js';
+import { sendMessage } from './services/support/telegram.client.js';
 import {
   initHrFeed,
   notifyHrFeed,
@@ -386,6 +388,12 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
   // body-parser thấy `req._body` đã đọc sẽ bỏ qua nên không parse 2 lần.
   const documentJsonParser = express.json({ limit: '40mb' });
   app.use(['/employees/:id/contract', '/me/contract-file'], documentJsonParser);
+  // Ticket hỗ trợ nhân viên: tối đa 5 ảnh, không giới hạn dung lượng ảnh thực tế
+  // nên cần trần JSON riêng cao hơn nhiều so với parser chung 10mb.
+  const employeeTicketJsonParser = express.json({
+    limit: String(process.env.EMPLOYEE_TICKET_JSON_LIMIT || '80mb'),
+  });
+  app.use(['/me/support-tickets', '/support/employee-tickets'], employeeTicketJsonParser);
   app.use(express.json({ limit: '10mb' }));
   // Mọi phản hồi lỗi (kể cả route chỉ trả mã lỗi) đều có `message` tiếng Việt.
   app.use(vietnameseErrorResponses);
@@ -534,6 +542,13 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     getIo: () => app.get('io'),
   });
   supportBotService.init().catch(err => console.warn('[support-bot] init failed:', err?.message || err));
+  // Hỗ Trợ Nhân Viên – UmBoMilk_AI 24/7: ticket do nhân viên tạo từ cổng web,
+  // PDF đồng bộ Drive + báo Telegram realtime + AI trả kết quả vào Hộp thư.
+  const employeeTicketService = createEmployeeTicketService({
+    getBranches: () => adapter.getBranches(),
+    getIo: () => app.get('io'),
+  });
+  employeeTicketService.init().catch(err => console.warn('[employee-ticket] init failed:', err?.message || err));
   // Kênh Telegram nhận thông báo vận hành nhân sự realtime (nhóm riêng).
   initHrFeed();
   const payslipDriveService = new PayslipDriveService(adapter);
@@ -10964,6 +10979,66 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
   //   - /support/*        : tab quản trị trên web (Admin/Director/IT)
   // Không dùng chung collection nghiệp vụ; xem services/support/support.store.ts.
   // =====================================================================
+  // Lệnh xử lý ticket nhân viên ngay trong nhóm Telegram:
+  //   /xuly UBM-TKT-251205-ABC123 Nội dung kết quả
+  // hoặc reply vào tin thông báo ticket rồi gõ: /xuly Nội dung kết quả
+  // Chỉ chấp nhận từ 2 nhóm ticket đã cấu hình để tránh người lạ đóng ticket.
+  const employeeTicketCommand = async (update: any): Promise<boolean> => {
+    const msg = update?.message || update?.edited_message || update?.channel_post;
+    const text = String(msg?.text || '').trim();
+    if (!text) return false;
+    const match = text.match(/^\/(?:xuly|giai_quyet|resolve)(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+    if (!match) return false;
+
+    const chatId = String(msg?.chat?.id || '');
+    const cfg = employeeTicketService.getConfig();
+    const allowed = [String(cfg.pendingTelegramGroupId || ''), String(cfg.resolvedTelegramGroupId || '')].filter(Boolean);
+    if (!allowed.includes(chatId)) {
+      return false;
+    }
+
+    let rest = String(match[1] || '').trim();
+    const codePattern = /UBM-TKT-\d{6}-[A-Z0-9]{6}/i;
+    const fromCommand = (rest.match(codePattern) || [])[0] || '';
+    const fromReply = (String(msg?.reply_to_message?.text || '').match(codePattern) || [])[0] || '';
+    const ticketCode = String(fromCommand || fromReply || '').toUpperCase();
+    if (fromCommand) rest = rest.replace(fromCommand, '').trim();
+
+    if (!ticketCode) {
+      await sendMessage(
+        chatId,
+        '⚠️ <b>Thiếu mã ticket</b>\nCú pháp: <code>/xuly UBM-TKT-YYMMDD-XXXXXX Nội dung kết quả</code>\nHoặc reply vào tin thông báo ticket rồi gõ <code>/xuly Nội dung kết quả</code>.',
+      ).catch(() => null);
+      return true;
+    }
+    if (rest.length < 3) {
+      await sendMessage(chatId, `⚠️ Vui lòng nhập kết quả xử lý cho ticket <code>${escapeHtml(ticketCode)}</code> (ít nhất 3 ký tự).`).catch(() => null);
+      return true;
+    }
+
+    try {
+      const ticket = await employeeTicketService.resolve({
+        ticketId: ticketCode,
+        resolution: rest,
+        resolvedBy: String((msg?.from?.first_name || '') + (msg?.from?.last_name ? ` ${msg.from.last_name}` : '')).trim() || 'Telegram BOT',
+        resolvedRole: 'TELEGRAM',
+        source: 'BOT',
+      });
+      await sendMessage(
+        chatId,
+        `✅ <b>Đã xử lý ticket</b> <code>${escapeHtml(ticket.ticket_code)}</code>\n👤 ${escapeHtml(ticket.employee_name)} · <code>${escapeHtml(ticket.employee_code)}</code>\n📬 Kết quả đã được gửi vào Hộp thư nhân viên và PDF đã chuyển sang thư mục <b>Ticker Đã Xử Lý</b>.`,
+      ).catch(() => null);
+    } catch (err: any) {
+      const message = String(err?.message || err);
+      if (message === 'TICKET_NOT_FOUND') {
+        await sendMessage(chatId, `❌ Không tìm thấy ticket <code>${escapeHtml(ticketCode)}</code>.`).catch(() => null);
+      } else {
+        await sendMessage(chatId, `❌ Không xử lý được ticket <code>${escapeHtml(ticketCode)}</code>: ${escapeHtml(message.slice(0, 300))}`).catch(() => null);
+      }
+    }
+    return true;
+  };
+
   const telegramWebhookHandler = async (req: express.Request, res: express.Response) => {
     if (!supportBotService.isEnabled()) {
       return res.status(503).json({ ok: false, error: 'TELEGRAM_BOT_NOT_CONFIGURED' });
@@ -10978,7 +11053,10 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     }
     // Trả 200 ngay để Telegram không retry; xử lý nền.
     res.json({ ok: true });
-    void supportBotService.handleUpdate(req.body).catch(err => {
+    void (async () => {
+      const handled = await employeeTicketCommand(req.body).catch(() => false);
+      if (!handled) await supportBotService.handleUpdate(req.body);
+    })().catch(err => {
       recordSupportError({ source: 'telegram-webhook', message: err?.message || err });
     });
   };
@@ -10998,6 +11076,7 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         telegramBot: { ok: me.ok, username: (me as any)?.result?.username || '' },
         counts,
         total: tickets.length,
+        employeeTickets: employeeTicketService.getConfig(),
       });
     } catch (err: any) {
       res.status(500).json({ error: 'SUPPORT_STATUS_FAILED', message: err?.message || String(err) });
@@ -11080,6 +11159,220 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       res.sendFile(filePath);
     } catch (err: any) {
       res.status(500).json({ error: 'SUPPORT_ATTACHMENT_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  // =====================================================================
+  // HỖ TRỢ NHÂN VIÊN – UmBoMilk_AI 24/7 (cổng nhân viên + quản trị)
+  //   /me/support-tickets/*        : nhân viên tự tạo ticket, xem Hộp thư
+  //   /support/employee-tickets/*  : Admin/HR/IT xử lý, phản hồi
+  // =====================================================================
+  const employeeTicketIdentity = async (req: AuthenticatedRequest) => {
+    const employeeId = String(req.user?.employeeId || '').trim();
+    if (!employeeId) return null;
+    const emp: any = await employeesService.getEmployee(employeeId).catch(() => null);
+    return {
+      employeeId,
+      employeeCode: String(emp?.employee_code || (req.user as any)?.employeeCode || '').trim(),
+      employeeName: String(emp?.full_name || (req.user as any)?.fullName || '').trim(),
+      branchId: String(emp?.default_branch_id || req.user?.branchScope || '').trim(),
+    };
+  };
+
+  app.get('/me/support-tickets/config', authMiddleware, requireRole(['EMPLOYEE', 'DRIVER']), async (_req, res) => {
+    try {
+      res.json({
+        ticketTypes: employeeTicketService.getTicketTypes(),
+        config: {
+          cooldownMinutes: employeeTicketService.getConfig().cooldownMinutes,
+          maxImages: employeeTicketService.getConfig().maxImages,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_CONFIG_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/me/support-tickets/cooldown', authMiddleware, requireRole(['EMPLOYEE', 'DRIVER']), async (req: AuthenticatedRequest, res) => {
+    try {
+      if (!req.user?.employeeId) return res.status(403).json({ error: 'NOT_AN_EMPLOYEE' });
+      res.json(await employeeTicketService.getCooldown(req.user.employeeId));
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_COOLDOWN_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/me/support-tickets', authMiddleware, requireRole(['EMPLOYEE', 'DRIVER']), async (req: AuthenticatedRequest, res) => {
+    try {
+      if (!req.user?.employeeId) return res.status(403).json({ error: 'NOT_AN_EMPLOYEE' });
+      const limit = Math.max(1, Math.min(100, Number((req.query as any)?.limit) || 50));
+      res.json(await employeeTicketService.listForEmployee(req.user.employeeId, limit));
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKETS_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.post('/me/support-tickets', authMiddleware, requireRole(['EMPLOYEE', 'DRIVER']), async (req: AuthenticatedRequest, res) => {
+    try {
+      const identity = await employeeTicketIdentity(req);
+      if (!identity) return res.status(403).json({ error: 'NOT_AN_EMPLOYEE' });
+      const body: any = req.body || {};
+      const result = await employeeTicketService.create({
+        employeeId: identity.employeeId,
+        employeeCode: identity.employeeCode,
+        employeeName: identity.employeeName,
+        branchId: identity.branchId,
+        ticketType: String(body.ticketType || body.ticket_type || ''),
+        description: String(body.description || body.content || ''),
+        images: Array.isArray(body.images) ? body.images : [],
+      });
+      res.status(201).json(result);
+    } catch (err: any) {
+      const code = String(err?.message || '');
+      if (code === 'TICKET_COOLDOWN_ACTIVE') {
+        return res.status(429).json({
+          error: 'TICKET_COOLDOWN_ACTIVE',
+          message: `Bạn vừa gửi ticket. Vui lòng chờ thêm ${Math.ceil(Number(err?.cooldown?.remainingSeconds || 0) / 60)} phút hoặc chờ ticket được xử lý.`,
+          cooldown: err?.cooldown || null,
+        });
+      }
+      const knownErrors: Record<string, string> = {
+        TICKET_TYPE_INVALID: 'Vui lòng chọn loại lỗi cần hỗ trợ.',
+        TICKET_DESCRIPTION_REQUIRED: 'Vui lòng mô tả lỗi (ít nhất 5 ký tự).',
+        TICKET_DESCRIPTION_TOO_LONG: 'Nội dung quá dài (tối đa 8000 ký tự).',
+      };
+      if (knownErrors[code]) {
+        return res.status(400).json({ error: code, message: knownErrors[code] });
+      }
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_CREATE_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/me/support-tickets/:id', authMiddleware, requireRole(['EMPLOYEE', 'DRIVER']), async (req: AuthenticatedRequest, res) => {
+    try {
+      if (!req.user?.employeeId) return res.status(403).json({ error: 'NOT_AN_EMPLOYEE' });
+      const ticket = await employeeTicketService.getForEmployee(String(req.params.id || ''), req.user.employeeId);
+      if (!ticket) return res.status(404).json({ error: 'EMPLOYEE_TICKET_NOT_FOUND', message: 'Không tìm thấy ticket.' });
+      res.json(ticket);
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/me/support-tickets/:id/attachments/:fileName', authMiddleware, requireRole(['EMPLOYEE', 'DRIVER']), async (req: AuthenticatedRequest, res) => {
+    try {
+      if (!req.user?.employeeId) return res.status(403).json({ error: 'NOT_AN_EMPLOYEE' });
+      const ticket = await employeeTicketService.getForEmployee(String(req.params.id || ''), req.user.employeeId);
+      if (!ticket) return res.status(404).json({ error: 'EMPLOYEE_TICKET_NOT_FOUND', message: 'Không tìm thấy ticket.' });
+      const filePath = employeeTicketService.attachmentPath(ticket.ticket_id, String(req.params.fileName || ''));
+      if (!filePath || !fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'EMPLOYEE_TICKET_ATTACHMENT_NOT_FOUND', message: 'Không tìm thấy ảnh.' });
+      }
+      res.sendFile(filePath);
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_ATTACHMENT_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/me/support-tickets/:id/pdf', authMiddleware, requireRole(['EMPLOYEE', 'DRIVER']), async (req: AuthenticatedRequest, res) => {
+    try {
+      if (!req.user?.employeeId) return res.status(403).json({ error: 'NOT_AN_EMPLOYEE' });
+      const ticket = await employeeTicketService.getForEmployee(String(req.params.id || ''), req.user.employeeId);
+      if (!ticket) return res.status(404).json({ error: 'EMPLOYEE_TICKET_NOT_FOUND', message: 'Không tìm thấy ticket.' });
+      const pdf = await employeeTicketService.renderPdf(ticket, ticket.status === 'RESOLVED');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${ticket.ticket_code}.pdf"`);
+      res.send(pdf);
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_PDF_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  const EMPLOYEE_TICKET_ADMIN_ROLES: any[] = ['ADMIN', 'DIRECTOR', 'HR', 'IT'];
+  app.get('/support/employee-tickets', authMiddleware, requireRole(EMPLOYEE_TICKET_ADMIN_ROLES), async (req, res) => {
+    try {
+      const status = String((req.query as any)?.status || '').trim();
+      const limit = Math.max(1, Math.min(300, Number((req.query as any)?.limit) || 100));
+      res.json(await employeeTicketService.listAll({ status, limit }));
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKETS_ADMIN_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/support/employee-tickets/:id', authMiddleware, requireRole(EMPLOYEE_TICKET_ADMIN_ROLES), async (req, res) => {
+    try {
+      const ticket = await employeeTicketService.get(String(req.params.id || ''));
+      if (!ticket) return res.status(404).json({ error: 'EMPLOYEE_TICKET_NOT_FOUND', message: 'Không tìm thấy ticket.' });
+      res.json(ticket);
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_ADMIN_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/support/employee-tickets/:id/attachments/:fileName', authMiddleware, requireRole(EMPLOYEE_TICKET_ADMIN_ROLES), async (req, res) => {
+    try {
+      const ticket = await employeeTicketService.get(String(req.params.id || ''));
+      if (!ticket) return res.status(404).json({ error: 'EMPLOYEE_TICKET_NOT_FOUND', message: 'Không tìm thấy ticket.' });
+      const filePath = employeeTicketService.attachmentPath(ticket.ticket_id, String(req.params.fileName || ''));
+      if (!filePath || !fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'EMPLOYEE_TICKET_ATTACHMENT_NOT_FOUND', message: 'Không tìm thấy ảnh.' });
+      }
+      res.sendFile(filePath);
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_ATTACHMENT_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.get('/support/employee-tickets/:id/pdf', authMiddleware, requireRole(EMPLOYEE_TICKET_ADMIN_ROLES), async (req, res) => {
+    try {
+      const ticket = await employeeTicketService.get(String(req.params.id || ''));
+      if (!ticket) return res.status(404).json({ error: 'EMPLOYEE_TICKET_NOT_FOUND', message: 'Không tìm thấy ticket.' });
+      const resolved = String((req.query as any)?.resolved || '') === '1' || ticket.status === 'RESOLVED';
+      const pdf = await employeeTicketService.renderPdf(ticket, resolved);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${ticket.ticket_code}.pdf"`);
+      res.send(pdf);
+    } catch (err: any) {
+      res.status(500).json({ error: 'EMPLOYEE_TICKET_PDF_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.post('/support/employee-tickets/:id/resolve', authMiddleware, requireRole(EMPLOYEE_TICKET_ADMIN_ROLES), async (req: AuthenticatedRequest, res) => {
+    try {
+      const resolution = String((req.body as any)?.resolution || (req.body as any)?.note || '').trim();
+      if (resolution.length < 3) {
+        return res.status(400).json({ error: 'EMPLOYEE_TICKET_RESOLUTION_REQUIRED', message: 'Vui lòng nhập kết quả xử lý (ít nhất 3 ký tự).' });
+      }
+      const ticket = await employeeTicketService.resolve({
+        ticketId: String(req.params.id || ''),
+        resolution,
+        resolvedBy: String((req.user as any)?.fullName || (req.user as any)?.email || 'Bộ phận kỹ thuật'),
+        resolvedRole: String(req.user?.role || 'ADMIN'),
+        source: 'ADMIN',
+      });
+      res.json(ticket);
+    } catch (err: any) {
+      const code = String(err?.message || '');
+      if (code === 'TICKET_NOT_FOUND') return res.status(404).json({ error: code, message: 'Không tìm thấy ticket.' });
+      res.status(400).json({ error: 'EMPLOYEE_TICKET_RESOLVE_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  app.post('/support/employee-tickets/:id/messages', authMiddleware, requireRole(EMPLOYEE_TICKET_ADMIN_ROLES), async (req: AuthenticatedRequest, res) => {
+    try {
+      const text = String((req.body as any)?.text || (req.body as any)?.message || '').trim();
+      if (!text) return res.status(400).json({ error: 'EMPLOYEE_TICKET_MESSAGE_REQUIRED', message: 'Vui lòng nhập nội dung phản hồi.' });
+      const ticket = await employeeTicketService.addInboxMessage({
+        ticketId: String(req.params.id || ''),
+        text,
+        author: String((req.user as any)?.fullName || (req.user as any)?.email || 'Bộ phận kỹ thuật'),
+        role: 'ADMIN',
+      });
+      res.json(ticket);
+    } catch (err: any) {
+      const code = String(err?.message || '');
+      if (code === 'TICKET_NOT_FOUND') return res.status(404).json({ error: code, message: 'Không tìm thấy ticket.' });
+      res.status(400).json({ error: 'EMPLOYEE_TICKET_MESSAGE_FAILED', message: err?.message || String(err) });
     }
   });
 
@@ -11231,6 +11524,7 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       zaloService,
       milkRoute: milkRouteModule,
       supportBotService,
+      employeeTicketService,
     },
   };
 }

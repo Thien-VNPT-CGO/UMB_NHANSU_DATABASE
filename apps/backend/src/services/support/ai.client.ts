@@ -59,9 +59,9 @@ export function isAiConfigured(): boolean {
   return !!getAiKey();
 }
 
-/** Key Gemini (Google AI Studio) thường bắt đầu bằng "AIza". */
+/** Key Gemini (Google AI Studio) thường bắt đầu bằng "AIza" (cũ) hoặc "AQ." (mới). */
 function looksLikeGeminiKey(key: string): boolean {
-  return /^AIza[0-9A-Za-z_-]{10,}$/.test(key);
+  return /^(AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z._-]{10,})$/.test(key.trim());
 }
 
 export function getAiBaseUrl(): string {
@@ -267,8 +267,12 @@ async function postChatCompletions(
   key: string,
   attempt = 0,
 ): Promise<any> {
+  const configuredTimeout = Number(process.env.SUPPORT_AI_TIMEOUT_MS || '');
+  const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout >= 5_000
+    ? configuredTimeout
+    : 70_000;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 70_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${getAiBaseUrl()}/chat/completions`, {
       method: 'POST',
@@ -325,6 +329,8 @@ export async function chatWithSupportAi(input: {
   history: SupportAiMessage[];
   userText: string;
   images?: SupportAiImage[];
+  /** Ghi đè model cho từng luồng (vd. ticket nhân viên dùng model nhanh). */
+  model?: string;
 }): Promise<SupportAiDiagnosis> {
   const history = input.history
     .filter(item => item && (item.content || '').trim())
@@ -340,7 +346,7 @@ export async function chatWithSupportAi(input: {
     : text;
 
   const baseBody: Record<string, unknown> = {
-    model: getAiModel(),
+    model: String(input.model || '').trim() || getAiModel(),
     temperature: 0.2,
     max_tokens: 1400,
     response_format: { type: 'json_object' },

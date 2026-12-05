@@ -19,6 +19,7 @@ import {
   OfficeAdjustmentView,
 } from './components/OfficePortal';
 import { DriverPortal } from './components/driver/DriverPortal';
+import { EmployeeSupportHub } from './components/EmployeeSupportHub';
 import {
   Home,
   Calendar,
@@ -2531,6 +2532,12 @@ export function App() {
             }
           }
         }
+        if (entity === 'employee-support-tickets') {
+          try {
+            window.dispatchEvent(new CustomEvent('ubm-support-ticket-updated', { detail: p?.data || {} }));
+          } catch { /* non-fatal */ }
+          return;
+        }
         reload(entity, p);
 
         // CA CỐ ĐỊNH CẢ NĂM (Sale): HR vừa chọn/đổi/ngừng ca → cổng NV phải thấy
@@ -4153,6 +4160,7 @@ export function App() {
     { id: 'adjustment', label: '5. Bổ sung công', icon: FileText },
     { id: 'notifs_salary', label: '6. Thông báo & Lương', icon: Bell },
     { id: 'profile', label: '7. Hồ Sơ', icon: User },
+    { id: 'support_ai', label: '8. Hỗ trợ 24/7', icon: Sparkles },
   ];
 
   const probationTabs = [
@@ -4167,6 +4175,7 @@ export function App() {
     { id: 'test_exam', label: '9. Thi TEST', icon: Award },
     { id: 'notifs_salary', label: '10. Thông báo & Lương', icon: Bell },
     { id: 'profile', label: '11. Hồ Sơ', icon: User },
+    { id: 'support_ai', label: '12. Hỗ trợ 24/7', icon: Sparkles },
   ];
 
   // Nhân viên chính thức (Cửa hàng/Xưởng/Sale): tab "Đăng ký OFF tuần" chỉ dành
@@ -4184,6 +4193,7 @@ export function App() {
       { id: 'test_training', label: 'TEST / Đào tạo', icon: Award },
       { id: 'notifs_salary', label: 'Thông báo & Lương', icon: Bell },
       { id: 'profile', label: 'Hồ Sơ', icon: User },
+      { id: 'support_ai', label: 'Hỗ trợ 24/7', icon: Sparkles },
     ];
     return raw.map((t, i) => ({ ...t, label: `${i + 1}. ${t.label}` }));
   })();
@@ -8652,6 +8662,10 @@ export function App() {
               )}
             </div>
           </div>
+        )}
+
+        {activeTab === 'support_ai' && (
+          <EmployeeSupportHub />
         )}
 
         {activeTab === 'profile' && (

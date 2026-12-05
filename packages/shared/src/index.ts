@@ -11,6 +11,7 @@ export * from './types/milkroute.js';
 export * from './constants/index.js';
 export * from './constants/payslip-drive.js';
 export * from './constants/office.js';
+export * from './constants/employee-ticket-types.js';
 export * from './attendance-grid.js';
 export * from './payroll-totals.js';
 export * from './payMode.js';

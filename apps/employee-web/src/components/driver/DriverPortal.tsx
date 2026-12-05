@@ -8,7 +8,7 @@
  */
 import { useState } from 'react';
 import {
-  BatteryCharging, BatteryMedium, ClipboardList, LogOut, Map as MapIcon, RefreshCw, Truck, UserRound, Wallet, Sun,
+  BatteryCharging, BatteryMedium, ClipboardList, LifeBuoy, LogOut, Map as MapIcon, RefreshCw, Truck, UserRound, Wallet, Sun,
 } from 'lucide-react';
 import { useDriverData } from './useDriverData';
 import { CHECKIN_ACCURACY_GOOD_M, DC, Pill, STATUS_LABEL } from './driver-shared';
@@ -18,6 +18,7 @@ import { DriverCharging } from './DriverCharging';
 import { DriverIncome } from './DriverIncome';
 import { DriverProfile } from './DriverProfile';
 import { DriverExplanation } from './DriverExplanation';
+import { EmployeeSupportHub } from '../EmployeeSupportHub';
 
 interface Props {
   employee: any;
@@ -29,7 +30,7 @@ interface Props {
   initialProfile?: any;
 }
 
-type DriverTab = 'today' | 'map' | 'charge' | 'income' | 'explain' | 'me';
+type DriverTab = 'today' | 'map' | 'charge' | 'income' | 'explain' | 'support' | 'me';
 
 const TABS: Array<{ id: DriverTab; label: string; icon: any }> = [
   { id: 'today', label: 'Hôm nay', icon: Sun },
@@ -37,6 +38,7 @@ const TABS: Array<{ id: DriverTab; label: string; icon: any }> = [
   { id: 'charge', label: 'Sạc', icon: BatteryCharging },
   { id: 'income', label: 'Thu nhập', icon: Wallet },
   { id: 'explain', label: 'Giải trình', icon: ClipboardList },
+  { id: 'support', label: 'Hỗ trợ', icon: LifeBuoy },
   { id: 'me', label: 'Tôi', icon: UserRound },
 ];
 
@@ -166,6 +168,7 @@ export function DriverPortal({ employee, showToast, onLogout, refreshKey = 0, in
                 onFocusUsed={() => setExplainFocus(null)}
               />
             )}
+            {tab === 'support' && <EmployeeSupportHub />}
             {tab === 'me' && <DriverProfile d={d} onLogout={onLogout} showToast={showToast} />}
           </>
         )}
