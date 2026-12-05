@@ -248,7 +248,17 @@ function buildPayload(body: Record<string, unknown>): Record<string, unknown> {
   return payload;
 }
 
-async function postChatCompletions(body: Record<string, unknown>, key: string): Promise<any> {
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function postChatCompletions(
+  body: Record<string, unknown>,
+  key: string,
+  attempt = 0,
+): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 70_000);
   try {
@@ -264,6 +274,16 @@ async function postChatCompletions(body: Record<string, unknown>, key: string): 
     const data: any = await response.json().catch(() => ({}));
     if (!response.ok) {
       const message = String(data?.error?.message || data?.message || `HTTP ${response.status}`);
+      // Free tier hay bị 503/429 khi model quá tải -> thử lại ngắn rồi mới báo lỗi.
+      if (attempt < 2 && RETRYABLE_STATUS.has(response.status)) {
+        const retryAfter = Number(response.headers.get('retry-after'));
+        const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(retryAfter * 1000, 5_000)
+          : 800 * (attempt + 1);
+        clearTimeout(timer);
+        await sleep(waitMs);
+        return postChatCompletions(body, key, attempt + 1);
+      }
       const error: any = new Error(message);
       error.status = response.status;
       throw error;
