@@ -981,7 +981,6 @@ function employeeView(employee: any): Record<string, any> {
     default_shift_code: e.default_shift_code || '',
     start_date: e.start_date || '',
     official_date: e.official_date || '',
-    current_rate_per_hour: Number(e.current_rate_per_hour) || 0,
     blacklisted: e.blacklisted === true,
     contract_count: contracts.length,
     contracts,
@@ -1426,6 +1425,7 @@ export function createOpsExecutor(deps: OpsExecutorDeps): (name: string, args: a
     };
     // Kế toán/Giám đốc/Admin xem thêm lương; HR chỉ xem hồ sơ.
     if (canAccessOpsDomain(role, 'PAYROLL')) {
+      out.employee.current_rate_per_hour = Number(employee.current_rate_per_hour) || 0;
       if (deps.salaryConfigService?.getForEmployee) {
         out.salary_config = await deps.salaryConfigService
           .getForEmployee(employee.employee_id).catch(() => null);
@@ -1760,7 +1760,11 @@ export function createOpsExecutor(deps: OpsExecutorDeps): (name: string, args: a
     if (resolved.ambiguous) return { ok: false, ambiguous: true, matches: resolved.matches };
     const employee = resolved.employee;
     const period = parsePayrollPeriod(args?.period, context.todayVn) || currentPeriod;
-    const out: Record<string, any> = { employee: employeeView(employee), period };
+    const out: Record<string, any> = {
+      employee: employeeView(employee),
+      rate_per_hour: Number(employee.current_rate_per_hour) || 0,
+      period,
+    };
     if (deps.payrollService?.getEmployeeAccounting) {
       const acc: any = await deps.payrollService
         .getEmployeeAccounting(period, employee.employee_id).catch(() => null);
