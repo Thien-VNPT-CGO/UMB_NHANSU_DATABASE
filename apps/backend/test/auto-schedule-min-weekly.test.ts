@@ -60,6 +60,32 @@ test('BOT xếp lịch: mỗi NV ít nhất 3 ca/tuần (trước đây chỉ 2)
   );
 });
 
+test('2 NV cùng ca nhưng khác ngày OFF (đủ 7 ngày): KHÔNG xếp 2 người cùng ca/ngày, mỗi người >= 3 ca', async () => {
+  const repo = new MockSheetsAdapter();
+  repo.employees.push(employee('EMP_1'), employee('EMP_2'));
+  // OFF lệch nhau → hợp các ngày khả dụng = cả 7 ngày: đủ chỗ cho 2 người × 3 ca
+  // mà KHÔNG cần xếp trùng ca/ngày.
+  for (const d of ['2026-11-25', '2026-11-27']) repo.leaveRequests.push(leave('EMP_1', d));
+  for (const d of ['2026-11-24', '2026-11-28']) repo.leaveRequests.push(leave('EMP_2', d));
+
+  const plan = await buildAutoPlan(repo, 'CN130', MON);
+
+  for (const s of plan.stats) {
+    assert.ok(
+      s.weekly_days >= MIN_WEEKLY_SHIFTS,
+      `${s.employee_id} phải có >= ${MIN_WEEKLY_SHIFTS} ca/tuần, thực tế ${s.weekly_days}`
+    );
+  }
+  const perShiftDay = new Map<string, number>();
+  for (const it of plan.items) {
+    const k = `${it.branch_id}|${it.shift_code}|${it.date}`;
+    perShiftDay.set(k, (perShiftDay.get(k) || 0) + 1);
+  }
+  for (const [k, n] of perShiftDay) {
+    assert.equal(n, 1, `${k} chỉ được 1 người (không xếp trùng ca), thực tế ${n}`);
+  }
+});
+
 test('3 NV cùng ca: vẫn đủ sàn 3 ca/tuần bằng cách xếp thêm người thứ 2 cùng ca/ngày (tối đa 2)', async () => {
   const repo = seed(3);
   const plan = await buildAutoPlan(repo, 'CN130', MON);

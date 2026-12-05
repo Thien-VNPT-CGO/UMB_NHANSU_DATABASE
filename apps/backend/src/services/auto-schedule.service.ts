@@ -264,6 +264,20 @@ export async function buildAutoPlan(
   const monthCountOf = (empId: string, date: string): number =>
     monthDays.get(empId)?.get(date.slice(0, 7))?.size || 0;
 
+  // Số ngày còn khả dụng (từ `fromDate` tới cuối tuần, trừ ngày OFF và ngày đã
+  // có ca) của 1 NV — dùng để ưu tiên người dễ "kẹt" không kịp đủ sàn tuần.
+  const remainingAvail = (empId: string, fromDate: string): number => {
+    const off = offByEmp.get(empId);
+    let n = 0;
+    for (const d of dates) {
+      if (d < fromDate) continue;
+      if (off?.has(d)) continue;
+      if (empDay.has(`${empId}|${d}`)) continue;
+      n++;
+    }
+    return n;
+  };
+
   const planBranches: string[] = branchId === '*'
     ? [...new Set(schedulable.map((e: any) => canonicalBranch((e as any).default_branch_id)))].filter(Boolean)
     : [canonicalBranch(branchId)];
@@ -302,11 +316,31 @@ export async function buildAutoPlan(
         continue;
       }
       candidates.sort((a: any, b: any) => {
-        const dm = monthCountOf(empIdOf(a), date) - monthCountOf(empIdOf(b), date);
-        if (dm !== 0) return dm; // ưu tiên bù ngày công tháng (sàn 10, mục tiêu 12 ngày/tháng)
-        const dw = (weeklyCount.get(empIdOf(a)) || 0) - (weeklyCount.get(empIdOf(b)) || 0);
-        if (dw !== 0) return dw; // rồi chia đều trong tuần (3/4)
-        return empIdOf(a).localeCompare(empIdOf(b));
+        const ea = empIdOf(a);
+        const eb = empIdOf(b);
+        const wa = weeklyCount.get(ea) || 0;
+        const wb = weeklyCount.get(eb) || 0;
+        const underA = wa < MIN_WEEKLY_SHIFTS;
+        const underB = wb < MIN_WEEKLY_SHIFTS;
+        // 1) Ưu tiên người CHƯA đủ sàn ca/tuần: chia đều ngày trước. Nếu để
+        //    ngày công tháng "kéo" quá mạnh, 1 người nhận gần hết ngày rồi
+        //    người kia phải xếp chung ca/ngày (trùng ca không cần thiết).
+        if (underA !== underB) return underA ? -1 : 1;
+        if (underA && underB) {
+          // 2) Người càng "kẹt" (ít ngày còn khả dụng so với số ca còn thiếu)
+          //    càng phải xếp trước, kẻo hết ngày mà chưa đủ 3 ca.
+          const slackA = remainingAvail(ea, date) - (MIN_WEEKLY_SHIFTS - wa);
+          const slackB = remainingAvail(eb, date) - (MIN_WEEKLY_SHIFTS - wb);
+          if (slackA !== slackB) return slackA - slackB;
+          if (wa !== wb) return wa - wb;
+        } else {
+          // 3) Cả hai đã đủ sàn tuần → ưu tiên bù ngày công tháng (sàn 10, mục
+          //    tiêu 12 ngày/tháng), rồi chia đều trong tuần (3/4).
+          const dm = monthCountOf(ea, date) - monthCountOf(eb, date);
+          if (dm !== 0) return dm;
+          if (wa !== wb) return wa - wb;
+        }
+        return ea.localeCompare(eb);
       });
       const pick = candidates[0];
       items.push({

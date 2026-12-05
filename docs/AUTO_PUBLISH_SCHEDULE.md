@@ -27,8 +27,18 @@ nhánh nào `CLOSED` hoặc `schedule_visible = false` sẽ tự bỏ qua):
 Khối Văn Phòng không nằm trong job này vì lịch hành chính của VP đã được tạo ở
 trạng thái `PUBLISHED` ngay khi tạo tài khoản nhân viên.
 
-## Chống trùng lịch
+## Quy tắc xếp ca & chống trùng lịch
 
+- **Cùng chi nhánh + cùng ca + cùng ngày: tối đa 1 người.** BOT chia đều ngày
+  cho các NV cùng ca, ưu tiên người **chưa đủ sàn tuần** và người **ít ngày khả
+  dụng** (dễ kẹt) trước — không dồn hết ngày cho 1 người rồi phải xếp người thứ
+  2 vào cùng ca/ngày.
+- **Khác chi nhánh hoặc khác ca: độc lập**, được trùng ngày.
+- **Mỗi NV chính thức ít nhất 3 ca/tuần** (`MIN_WEEKLY_SHIFTS`), hướng tới **12
+  ngày công/tháng** (sàn cảnh báo 10, mục tiêu 12). Chỉ khi số ngày khả dụng
+  không đủ cho sàn tuần (VD nhiều NV trùng ngày OFF) BOT mới xếp thêm **người
+  thứ 2** vào cùng ca/ngày — tối đa 2 người/ca/ngày. Đây là trường hợp "thiếu
+  chỗ" duy nhất được phép trùng ca.
 - **Một nhân viên chỉ 1 ca/ngày do BOT xếp.** Khi tính kế hoạch, BOT đọc ca
   hiện có của **tất cả chi nhánh** (không chỉ chi nhánh đang xếp) nên không thể
   xếp chéo chi nhánh trong cùng ngày. Ngày OFF đã đăng ký luôn bị loại.
