@@ -38,7 +38,9 @@ import { uiCard, uiChip, uiHeader, uiTip } from './support-ui.js';
  *     Telegram đã xử lý và trả kết quả cuối cùng vào Hộp thư.
  */
 
-const DEFAULT_DRIVE_ROOT = '1GSPFkD5LB0LxEb9leqRA1truiWL4ImtQ';
+// Lưu ý: ID Google Drive phân biệt chữ HOA/thường. Thư mục thật là
+// "06. AI XỬ LÝ YÊU CẦU - TICKER" với đuôi ...WL4IMtQ (chữ M hoa).
+const DEFAULT_DRIVE_ROOT = '1GSPFkD5LB0LxEb9leqRA1truiWL4IMtQ';
 const DEFAULT_PENDING_GROUP = '-1005791154979';
 const DEFAULT_RESOLVED_GROUP = '-1005776072232';
 const MAX_IMAGES = 5;

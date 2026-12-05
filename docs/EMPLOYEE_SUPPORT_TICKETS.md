@@ -32,7 +32,11 @@ chẩn đoán từ AI và theo dõi kết quả xử lý trong Hộp thư.
 ## 3. Cấu trúc Google Drive
 
 Thư mục gốc mặc định:
-`1GSPFkD5LB0LxEb9leqRA1truiWL4ImtQ`
+`1GSPFkD5LB0LxEb9leqRA1truiWL4IMtQ`
+(folder **06. AI XỬ LÝ YÊU CẦU - TICKER** trên Drive của `umbomilk@gmail.com`)
+
+> ID Google Drive **phân biệt chữ HOA/thường** — đuôi phải là `...WL4IMtQ`
+> (chữ **M** hoa), không phải `...WL4ImtQ`.
 
 ```
 <ROOT>/
@@ -57,7 +61,7 @@ Thư mục gốc mặc định:
 
 | Biến | Mặc định | Mô tả |
 |---|---|---|
-| `SUPPORT_TICKET_DRIVE_ROOT_ID` | `1GSPFkD5LB0LxEb9leqRA1truiWL4ImtQ` | Thư mục gốc chứa 2 folder ticket |
+| `SUPPORT_TICKET_DRIVE_ROOT_ID` | `1GSPFkD5LB0LxEb9leqRA1truiWL4IMtQ` | Thư mục gốc chứa 2 folder ticket (folder **06. AI XỬ LÝ YÊU CẦU - TICKER**) |
 | `SUPPORT_TICKET_PENDING_GROUP_ID` | `-1005791154979` | Nhóm Telegram ticket chưa xử lý |
 | `SUPPORT_TICKET_RESOLVED_GROUP_ID` | `-1005776072232` | Nhóm Telegram ticket đã xử lý |
 | `EMPLOYEE_TICKET_COOLDOWN_MINUTES` | `30` | Thời gian khóa gửi ticket mới |
