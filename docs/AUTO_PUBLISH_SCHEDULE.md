@@ -11,8 +11,8 @@
 
 ## Job làm gì?
 
-Với các chi nhánh cửa hàng đang hoạt động (`CN130`, `CN261`, `CN111`,
-`CN120` — chi nhánh nào `CLOSED` hoặc `schedule_visible = false` sẽ tự bỏ qua):
+Với các chi nhánh cửa hàng đang hoạt động (`CN130`, `CN261`, `CN111` — chi
+nhánh nào `CLOSED` hoặc `schedule_visible = false` sẽ tự bỏ qua):
 
 1. Bỏ qua chi nhánh đã ngừng hoạt động hoặc bị ẩn lịch (`CLOSED` /
    `schedule_visible = false`). Nếu chưa nạp được `DANH_SACH_CHI_NHANH`, job
@@ -26,6 +26,23 @@ Với các chi nhánh cửa hàng đang hoạt động (`CN130`, `CN261`, `CN111
 
 Khối Văn Phòng không nằm trong job này vì lịch hành chính của VP đã được tạo ở
 trạng thái `PUBLISHED` ngay khi tạo tài khoản nhân viên.
+
+## Chống trùng lịch
+
+- **Một nhân viên chỉ 1 ca/ngày do BOT xếp.** Khi tính kế hoạch, BOT đọc ca
+  hiện có của **tất cả chi nhánh** (không chỉ chi nhánh đang xếp) nên không thể
+  xếp chéo chi nhánh trong cùng ngày. Ngày OFF đã đăng ký luôn bị loại.
+- **Tính kế hoạch nằm trong hàng đợi ghi** (`singleWriterQueue`) và lọc lại dữ
+  liệu tươi ngay trước khi ghi: 2 lượt BOT chạy sát nhau không còn cùng thấy dữ
+  liệu cũ rồi tạo 2 mã ca cho cùng NV/ngày.
+- **Khi publish**, ca `SHIFT_AUTO_` (máy tạo) dư cùng NV/ngày bị **hủy** thay vì
+  publish. Ưu tiên giữ: ca có điểm danh thật → ca HR xếp tay → ca đúng mã ca cố
+  định của NV → ca đã publish. Kết quả trả về thêm `skippedDuplicates`.
+- **Không chặn HR xếp tay nhiều ca/ngày** (tối đa 3 ca/ngày): chỉ ca máy tạo dư
+  mới bị dọn.
+- **Dọn ca trùng tồn đọng:** `POST /admin/shifts/dedupe-duplicates` (nút trong
+  Admin/HR) hủy ca máy tạo dư từ tuần hiện tại trở đi, bỏ qua ca có
+  `CHECK_IN/CHECK_OUT` thật và không đụng ca HR xếp tay.
 
 ## Cấu hình
 

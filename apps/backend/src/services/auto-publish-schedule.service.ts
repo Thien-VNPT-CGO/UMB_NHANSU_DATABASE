@@ -213,7 +213,10 @@ export async function autoPublishWeeklySchedulesTick(
 
       try {
         // HR đã publish tay trước đó → không đụng vào, chỉ ghi mốc để không lặp.
-        const alreadyPublished = countPublishedForBranch(allShifts, branchId, weekMon, weekSun);
+        // Đọc lại NGAY trước khi xử lý (không dùng allShifts đã đọc đầu tick):
+        // HR có thể vừa bấm Phát Hành trong lúc job đang chờ → tránh publish lặp.
+        const freshShifts = await repo.getShiftsForWeek('*', weekMon).catch(() => allShifts);
+        const alreadyPublished = countPublishedForBranch(freshShifts, branchId, weekMon, weekSun);
         if (alreadyPublished > 0) {
           state.branches[branchId] = {
             at: now.toISOString(),

@@ -1,6 +1,7 @@
 import { ALL_SHIFT_TEMPLATES, ShiftCode, resolveShiftTemplate, shiftCodesForGroup } from '@ubm/shared';
 import { ISheetsRepository } from '../repositories/sheets.interface.js';
 import { singleWriterQueue } from '../repositories/single-writer-queue.js';
+import { normSheetDate } from './employees.service.js';
 import { weekRangeOf } from './weekly-off.service.js';
 import { Server } from 'socket.io';
 
@@ -167,9 +168,9 @@ export async function buildAutoPlan(
     const reqDate = (l as any).requested_date;
     if (!reqDate || reqDate < weekMon || reqDate > weekSun) continue;
     if ((l as any).leave_type === 'HANG_TUAN' && isValidOff((l as any).status)) {
-      addOff((l as any).employee_id, reqDate);
+      addOff(String((l as any).employee_id ?? '').trim(), reqDate);
     } else if ((l as any).leave_type === 'DOT_XUAT' && (l as any).status === 'APPROVED') {
-      addOff((l as any).employee_id, reqDate);
+      addOff(String((l as any).employee_id ?? '').trim(), reqDate);
     }
   }
 
@@ -179,28 +180,40 @@ export async function buildAutoPlan(
   const probationIds = new Set<string>(
     (Array.isArray(employees) ? employees : [])
       .filter((e: any) => e.employment_status === 'PROBATION')
-      .map((e: any) => String(e.employee_id))
+      .map((e: any) => String((e as any).employee_id ?? '').trim())
   );
   // Lấy '*' rồi lọc canonical ở dưới (adapter lọc strict === nên truyền
   // branchId trực tiếp sẽ sót ca lưu mã CN cũ, BOT tưởng trống và xếp đè).
   const existingRaw = (await repo.getShiftsForWeek('*', weekMon).catch(() => [])) as any[];
   const existing = (existingRaw || []).filter((s: any) => branchId === '*' || sameBranch((s as any).branch_id, branchId));
   const occupiedShiftDay = new Set<string>(); // `${canonicalBranch}|${shift}|${date}`
+  // `empDay` lấy TẤT CẢ chi nhánh: một NV không được xếp 2 ca cùng ngày dù ca
+  // kia thuộc chi nhánh khác (VD NV Sale vừa có ca Văn Phòng vừa được BOT xếp).
   const empDay = new Set<string>(); // `${emp}|${date}`
   const weeklyCount = new Map<string, number>();
+  // Khoá theo ID đã trim: hồ sơ/Sheet đôi khi dính khoảng trắng, nếu không chuẩn
+  // hoá thì 1 NV có thể lọt thành 2 khoá → BOT xếp 2 ca/ngày.
+  const empIdOf = (e: any) => String((e as any)?.employee_id ?? '').trim();
+  for (const s of existingRaw || []) {
+    if ((s as any).status === 'CANCELLED') continue;
+    if (probationIds.has(empIdOf(s))) continue;
+    const day = normSheetDate((s as any).date) || String((s as any).date || '').slice(0, 10);
+    if (!day || day < weekMon || day > weekSun) continue;
+    const k = `${empIdOf(s)}|${day}`;
+    if (!empDay.has(k)) {
+      empDay.add(k);
+      weeklyCount.set(empIdOf(s), (weeklyCount.get(empIdOf(s)) || 0) + 1);
+    }
+  }
   for (const s of existing || []) {
     if ((s as any).status === 'CANCELLED') continue;
-    if (probationIds.has(String((s as any).employee_id))) continue;
-    if ((s as any).date < weekMon || (s as any).date > weekSun) continue;
+    if (probationIds.has(empIdOf(s))) continue;
+    const day = normSheetDate((s as any).date) || String((s as any).date || '').slice(0, 10);
+    if (!day || day < weekMon || day > weekSun) continue;
     // Slot chiếm chỗ ĐÁNH THEO NHÁNH (chuẩn hóa mã CN cũ): publish '*' cho toàn
     // công ty không được để ca chi nhánh khác chắn slot ca của chi nhánh này
     // (trước đây key `${shift}|${date}` chéo nhánh → BOT bỏ trống ca oan).
-    occupiedShiftDay.add(`${canonicalBranch((s as any).branch_id)}|${(s as any).shift_code}|${(s as any).date}`);
-    const k = `${(s as any).employee_id}|${(s as any).date}`;
-    if (!empDay.has(k)) {
-      empDay.add(k);
-      weeklyCount.set((s as any).employee_id, (weeklyCount.get((s as any).employee_id) || 0) + 1);
-    }
+    occupiedShiftDay.add(`${canonicalBranch((s as any).branch_id)}|${(s as any).shift_code}|${day}`);
   }
 
   // Ngày công tháng (theo tháng dương lịch chứa TỪNG ngày xếp) — BOT ưu tiên bù cho người thiếu.
@@ -225,7 +238,7 @@ export async function buildAutoPlan(
       if ((s as any).status === 'CANCELLED') continue;
       if (branchId !== '*' && !sameBranch((s as any).branch_id, branchId)) continue;
       if ((s as any).date < mr.first || (s as any).date > mr.last) continue;
-      bumpMonth((s as any).employee_id, (s as any).date);
+      bumpMonth(empIdOf(s), (s as any).date);
     }
   }
 
@@ -277,8 +290,8 @@ export async function buildAutoPlan(
       const candidates = pool.filter(
         (e: any) =>
           e.default_shift_code === shift &&
-          !offByEmp.get(e.employee_id)?.has(date) &&
-          !empDay.has(`${e.employee_id}|${date}`)
+          !offByEmp.get(empIdOf(e))?.has(date) &&
+          !empDay.has(`${empIdOf(e)}|${date}`)
       );
       if (candidates.length === 0) {
         // Chỉ cảnh báo khi ca này có người phụ trách mà hôm đó không ai trực được.
@@ -289,11 +302,11 @@ export async function buildAutoPlan(
         continue;
       }
       candidates.sort((a: any, b: any) => {
-        const dm = monthCountOf(a.employee_id, date) - monthCountOf(b.employee_id, date);
+        const dm = monthCountOf(empIdOf(a), date) - monthCountOf(empIdOf(b), date);
         if (dm !== 0) return dm; // ưu tiên bù ngày công tháng (sàn 10, mục tiêu 12 ngày/tháng)
-        const dw = (weeklyCount.get(a.employee_id) || 0) - (weeklyCount.get(b.employee_id) || 0);
+        const dw = (weeklyCount.get(empIdOf(a)) || 0) - (weeklyCount.get(empIdOf(b)) || 0);
         if (dw !== 0) return dw; // rồi chia đều trong tuần (3/4)
-        return String(a.employee_id).localeCompare(String(b.employee_id));
+        return empIdOf(a).localeCompare(empIdOf(b));
       });
       const pick = candidates[0];
       items.push({
@@ -303,9 +316,9 @@ export async function buildAutoPlan(
         shift_code: shift,
         date,
       });
-      empDay.add(`${pick.employee_id}|${date}`);
-      weeklyCount.set(pick.employee_id, (weeklyCount.get(pick.employee_id) || 0) + 1);
-      bumpMonth(pick.employee_id, date);
+      empDay.add(`${empIdOf(pick)}|${date}`);
+      weeklyCount.set(empIdOf(pick), (weeklyCount.get(empIdOf(pick)) || 0) + 1);
+      bumpMonth(empIdOf(pick), date);
       occupiedShiftDay.add(`${planBranch}|${shift}|${date}`);
     }
   }
@@ -334,15 +347,15 @@ export async function buildAutoPlan(
   const inScope = (e: any) => branchId === '*' || sameBranch(e.default_branch_id, branchId);
   const shortList = schedulable
     .filter(inScope)
-    .filter((e: any) => (weeklyCount.get(String(e.employee_id)) || 0) < MIN_WEEKLY_SHIFTS)
+    .filter((e: any) => (weeklyCount.get(empIdOf(e)) || 0) < MIN_WEEKLY_SHIFTS)
     .sort(
       (a: any, b: any) =>
-        (weeklyCount.get(String(a.employee_id)) || 0) - (weeklyCount.get(String(b.employee_id)) || 0) ||
-        String(a.employee_id).localeCompare(String(b.employee_id))
+        (weeklyCount.get(empIdOf(a)) || 0) - (weeklyCount.get(empIdOf(b)) || 0) ||
+        empIdOf(a).localeCompare(empIdOf(b))
     );
 
   for (const e of shortList) {
-    const empId = String(e.employee_id);
+    const empId = empIdOf(e);
     const empBranch = canonicalBranch((e as any).default_branch_id);
     const shift = String((e as any).default_shift_code || '').toUpperCase() as ShiftCode;
     if (!empBranch || !shift) continue;
@@ -447,15 +460,15 @@ export async function buildAutoPlan(
       employee_id: e.employee_id,
       employee_name: e.full_name || e.employee_id,
       shift_code: e.default_shift_code,
-      weekly_days: weeklyCount.get(e.employee_id) || 0,
-      monthly_days: monthDays.get(e.employee_id)?.get(statMonthKey)?.size || 0,
+      weekly_days: weeklyCount.get(empIdOf(e)) || 0,
+      monthly_days: monthDays.get(empIdOf(e))?.get(statMonthKey)?.size || 0,
       monthly_key: statMonthKey,
-      need_min: Math.max(0, MIN_MONTHLY_DAYS - (monthDays.get(e.employee_id)?.get(statMonthKey)?.size || 0)),
+      need_min: Math.max(0, MIN_MONTHLY_DAYS - (monthDays.get(empIdOf(e))?.get(statMonthKey)?.size || 0)),
       ...(statMonthKey2
         ? {
-            monthly_days_2: monthDays.get(e.employee_id)?.get(statMonthKey2)?.size || 0,
+            monthly_days_2: monthDays.get(empIdOf(e))?.get(statMonthKey2)?.size || 0,
             monthly_key_2: statMonthKey2,
-            need_min_2: Math.max(0, MIN_MONTHLY_DAYS - (monthDays.get(e.employee_id)?.get(statMonthKey2)?.size || 0)),
+            need_min_2: Math.max(0, MIN_MONTHLY_DAYS - (monthDays.get(empIdOf(e))?.get(statMonthKey2)?.size || 0)),
           }
         : {}),
     }))
@@ -478,19 +491,56 @@ export class AutoScheduleService {
     return buildAutoPlan(this.repo, branchId, weekMon);
   }
 
-  /** Ghi các ca BOT xếp ở trạng thái DRAFT (PUBLISH riêng sẽ duyệt toàn bộ). */
+  /**
+   * Ghi các ca BOT xếp ở trạng thái DRAFT (PUBLISH riêng sẽ duyệt toàn bộ).
+   *
+   * QUAN TRỌNG: plan được tính BÊN TRONG hàng đợi single-writer. Trước đây plan
+   * tính trước khi enqueue nên 2 lượt chạy gần nhau (HR bấm BOT + job tự publish,
+   * hoặc bấm đúp) cùng đọc một trạng thái cũ → mỗi lượt chọn ca khác cho CÙNG
+   * một NV/ngày rồi cùng ghi → lịch bị trùng (1 NV 2–3 ca/ngày). Tính trong
+   * queue + lọc lại theo dữ liệu tươi bảo đảm BOT chỉ xếp tối đa 1 ca/NV/ngày.
+   */
   async execute(branchId: string, weekMon: string, actorId: string): Promise<AutoPlanResult & { created: number }> {
-    const plan = await buildAutoPlan(this.repo, branchId, weekMon);
-    if (plan.items.length === 0) return { ...plan, created: 0 };
-    const created = await singleWriterQueue.enqueue({
+    const week = weekRangeOf(weekMon).mon;
+    const queued = await singleWriterQueue.enqueue<{ plan: AutoPlanResult; created: number }>({
       entityType: 'PHAN_CONG_CA',
-      entityId: `AUTO_${branchId}_${plan.weekMon}`,
+      entityId: `AUTO_${branchId}_${week}`,
       actorId,
       execute: async () => {
+        const plan = await buildAutoPlan(this.repo, branchId, week);
+        if (plan.items.length === 0) return { plan, created: 0 };
+
+        // Chốt chặn cuối: đọc lại ca hiện có (TẤT CẢ chi nhánh) ngay trước khi
+        // ghi. Bỏ mọi item mà NV đã có ca live cùng ngày (kể cả ca vừa được lượt
+        // chạy song song/HR ghi trước đó) và bỏ trùng emp+ngày trong chính plan.
+        const fresh = (await this.repo.getShiftsForWeek('*', plan.weekMon).catch(() => [])) as any[];
+        const liveEmpDay = new Set<string>();
+        for (const s of fresh || []) {
+          if (!s) continue;
+          if (String((s as any).status || '').trim().toUpperCase() === 'CANCELLED') continue;
+          const emp = String((s as any).employee_id ?? '').trim();
+          const day = normSheetDate((s as any).date) || String((s as any).date || '').slice(0, 10);
+          if (emp && day) liveEmpDay.add(`${emp}|${day}`);
+        }
+        const seen = new Set<string>();
+        const items = plan.items.filter((it) => {
+          const emp = String(it.employee_id ?? '').trim();
+          const day = normSheetDate(it.date) || String(it.date || '').slice(0, 10);
+          if (!emp || !day) return false;
+          const key = `${emp}|${day}`;
+          if (liveEmpDay.has(key) || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        const finalPlan: AutoPlanResult = items.length === plan.items.length
+          ? plan
+          : { ...plan, items };
+        if (items.length === 0) return { plan: finalPlan, created: 0 };
+
         const emps = (await this.repo.listEmployees().catch(() => [])) as any[];
         const groupById = new Map<string, string>();
         for (const e of emps || []) groupById.set(String((e as any)?.employee_id || ''), String((e as any)?.group || ''));
-        const payloads = plan.items.map((it) => {
+        const payloads = items.map((it) => {
           const template = resolveShiftTemplate(it.shift_code, groupById.get(String(it.employee_id))) || ALL_SHIFT_TEMPLATES[it.shift_code];
           const sh = String(template.start_hour).padStart(2, '0');
           const eh = String(template.end_hour).padStart(2, '0');
@@ -509,17 +559,18 @@ export class AutoScheduleService {
         // Tạo 1 LƯỢT (bulk): trước đây mỗi ca gọi createShiftAssignment → mỗi ca
         // đẩy cả tab PHAN_CONG_CA lên Google Sheets (N lần × ~1s), publish rất chậm.
         const bulk = (this.repo as any).createShiftAssignmentsBulk;
+        let list: any[] = [];
         if (typeof bulk === 'function') {
-          return (await bulk.call(this.repo, payloads)) || [];
+          list = ((await bulk.call(this.repo, payloads)) || []) as any[];
+        } else {
+          for (const row of payloads) {
+            list.push(await this.repo.createShiftAssignment(row));
+          }
         }
-        const out: any[] = [];
-        for (const row of payloads) {
-          out.push(await this.repo.createShiftAssignment(row));
-        }
-        return out;
+        return { plan: finalPlan, created: list.length };
       },
     });
-    const list = (created as any)?.result ?? created;
-    return { ...plan, created: Array.isArray(list) ? list.length : plan.items.length };
+    const out: any = (queued as any)?.result ?? queued;
+    return { ...(out?.plan || ({} as AutoPlanResult)), created: Number(out?.created) || 0 };
   }
 }

@@ -572,6 +572,35 @@ export class SchedulesService {
     };
   }
 
+  /**
+   * Nhóm ca MÁY TẠO (SHIFT_AUTO_) bị xếp dư cùng ngày với ca khác — lỗi cũ do
+   * nhiều lượt BOT/plan chạy chồng lấn. Chỉ xét từ tuần hiện tại trở đi để không
+   * đụng lịch sử/lương đã chốt; nhóm thuần ca tay (HR cố ý xếp nhiều ca/ngày)
+   * không bị coi là trùng.
+   */
+  private async findAutoDuplicateDayGroups(): Promise<Array<{ employee_id: string; date: string; shifts: any[] }>> {
+    const all = await this.repo.getShiftsForWeek('*', '2000-01-01').catch(() => []);
+    const floor = currentVnWeekRange().mon;
+    const groups = new Map<string, any[]>();
+    for (const s of all || []) {
+      if (String((s as any)?.status || '').trim().toUpperCase() === 'CANCELLED') continue;
+      const emp = String((s as any)?.employee_id ?? '').trim();
+      const day = normSheetDate((s as any)?.date) || String((s as any)?.date || '').slice(0, 10);
+      if (!emp || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < floor) continue;
+      const k = `${emp}|${day}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(s);
+    }
+    const out: Array<{ employee_id: string; date: string; shifts: any[] }> = [];
+    for (const [k, list] of groups) {
+      if (list.length < 2) continue;
+      if (!list.some((s: any) => String((s as any)?.assignment_id || '').startsWith('SHIFT_AUTO_'))) continue;
+      const [employee_id, date] = k.split('|');
+      out.push({ employee_id, date, shifts: list });
+    }
+    return out;
+  }
+
   /** Dọn ca trùng: giữ 1 ca/nhóm (ưu tiên ca có điểm danh thật), CANCELLED phần
    *  thừa không điểm danh + dọn vắng oan của chúng. Nhóm có ≥2 ca cùng điểm danh
    *  thật thì BỎ QUA + báo để xử lý tay (không dám tự gộp công). Bền vững Sheets. */
@@ -612,6 +641,72 @@ export class SchedulesService {
             cancelled++;
           }
         }
+
+        // --- Phase 2: ca MÁY TẠO dư CÙNG NGÀY (khác mã ca) ---
+        // Lỗi cũ: nhiều lượt BOT chồng lấn tạo 1 NV 2–3 ca/ngày (CA_1 + CA_2…).
+        // Chỉ hủy ca SHIFT_AUTO_ thừa KHÔNG có điểm danh; ưu tiên giữ ca HR xếp
+        // tay rồi ca đúng mã ca cố định của NV. Ca tay không bao giờ bị hủy và
+        // nhóm có ≥2 ca cùng điểm danh thật được bỏ qua để xử lý tay.
+        const autoGroups = await this.findAutoDuplicateDayGroups();
+        let autoDayCancelled = 0;
+        const defaultShiftById = new Map<string, string>();
+        try {
+          const emps = (await this.repo.listEmployees().catch(() => [])) as any[];
+          for (const e of emps || []) {
+            const id = String((e as any)?.employee_id ?? '').trim();
+            if (id) defaultShiftById.set(id, String((e as any)?.default_shift_code || '').trim().toUpperCase());
+          }
+        } catch { /* không đọc được NV: vẫn dọn theo thứ tự ưu tiên còn lại */ }
+        for (const g of autoGroups) {
+          const evts = await this.repo.getAttendanceEvents(g.employee_id, g.date).catch(() => []);
+          const legsOf = (aid: string) =>
+            (evts || []).filter(
+              (e: any) =>
+                String((e as any)?.assignment_id || '') === String(aid) &&
+                ['CHECK_IN', 'CHECK_OUT'].includes(String((e as any)?.type || ''))
+            );
+          const rank = (s: any) => {
+            const aid = String((s as any)?.assignment_id || '');
+            return {
+              attended: legsOf(aid).length,
+              manual: aid.startsWith('SHIFT_AUTO_') ? 0 : 1,
+              defaultShift:
+                String((s as any)?.shift_code || '').trim().toUpperCase() ===
+                (defaultShiftById.get(String((s as any)?.employee_id ?? '').trim()) || '')
+                  ? 1
+                  : 0,
+              published: String((s as any)?.status || '').trim().toUpperCase() === 'PUBLISHED' ? 1 : 0,
+            };
+          };
+          const ranked = [...g.shifts].sort((a: any, b: any) => {
+            const ra = rank(a), rb = rank(b);
+            if (ra.attended !== rb.attended) return rb.attended - ra.attended;
+            if (ra.manual !== rb.manual) return rb.manual - ra.manual;
+            if (ra.defaultShift !== rb.defaultShift) return rb.defaultShift - ra.defaultShift;
+            if (ra.published !== rb.published) return rb.published - ra.published;
+            return String(a?.assignment_id || '').localeCompare(String(b?.assignment_id || ''));
+          });
+          const keepId = String((ranked[0] as any)?.assignment_id || '');
+          for (const s of ranked.slice(1)) {
+            const aid = String((s as any)?.assignment_id || '');
+            if (!aid || aid === keepId) continue;
+            if (!aid.startsWith('SHIFT_AUTO_')) continue; // không đụng ca HR xếp tay
+            if (legsOf(aid).length > 0) {
+              skipped.push(`${g.employee_id} ${g.date} (ca máy ${aid} có điểm danh thật)`);
+              continue;
+            }
+            await this.repo.updateShiftAssignment(aid, { status: 'CANCELLED' });
+            const abs = (evts || []).filter(
+              (e: any) => String((e as any)?.assignment_id || '') === aid && String((e as any)?.type || '') === 'ABSENT');
+            for (const a of abs) {
+              await this.repo.deleteAttendanceEvent((a as any).event_id).catch(() => null);
+              cleanedAbsents++;
+            }
+            cancelled++;
+            autoDayCancelled++;
+          }
+        }
+
         await this.repo.recordAuditLog({
           log_id: `LOG_${Date.now()}`,
           actor_id: actorId,
@@ -619,7 +714,7 @@ export class SchedulesService {
           action: 'SHIFTS_DEDUPED',
           target_entity: 'PHAN_CONG_CA',
           target_id: `DEDUPE_${Date.now()}`,
-          details: `Dọn ${cancelled} ca trùng (giữ 1/nhóm) + ${cleanedAbsents} vắng oan. Bỏ qua ${skipped.length} nhóm cùng có điểm danh: ${skipped.slice(0, 5).join(' | ')}`,
+          details: `Dọn ${cancelled} ca trùng (giữ 1/nhóm, trong đó ${autoDayCancelled} ca máy tạo dư cùng ngày) + ${cleanedAbsents} vắng oan. Bỏ qua ${skipped.length} nhóm/ca cùng có điểm danh: ${skipped.slice(0, 5).join(' | ')}`,
         } as any).catch(() => null);
         if (this.io && cancelled > 0) {
           this.io.emit('data:updated', {
@@ -628,7 +723,7 @@ export class SchedulesService {
             timestamp: new Date().toISOString(),
           });
         }
-        return { cancelled, cleanedAbsents, skipped, groups: groups.length };
+        return { cancelled, autoDayCancelled, cleanedAbsents, skipped, groups: groups.length, autoDayGroups: autoGroups.length };
       },
     });
   }
@@ -1405,6 +1500,50 @@ export class SchedulesService {
 
         const toPublish: ShiftAssignment[] = [];
         const skippedOff: Array<{ assignment_id: string; employee_id: string; date: string; shift_code: string }> = [];
+        const skippedDuplicates: Array<{ assignment_id: string; employee_id: string; date: string; shift_code: string; kept_assignment_id: string }> = [];
+
+        // Chống "trùng ngày" do BOT: ca nháp MÁY TẠO (SHIFT_AUTO_) mà NV đã có
+        // ca live khác cùng ngày (HR xếp tay / ca đã publish / lượt BOT chạy
+        // song song) thì KHÔNG publish — hủy ca máy tạo dư, giữ ca còn lại.
+        // Ca HR xếp tay (không phải SHIFT_AUTO_) không bị đụng vào.
+        const autoDupIds = new Set<string>();
+        const autoDupKept = new Map<string, string>();
+        {
+          const liveByEmpDay = new Map<string, any[]>();
+          for (const s of shiftsRaw || []) {
+            const st = String((s as any)?.status || '').trim().toUpperCase();
+            if (st === 'CANCELLED') continue;
+            const emp = String((s as any)?.employee_id || '').trim();
+            const d = normSheetDate((s as any)?.date) || String((s as any)?.date || '').slice(0, 10);
+            if (!emp || !d || d < weekStart || d > weekEnd) continue;
+            const k = `${emp}|${d}`;
+            if (!liveByEmpDay.has(k)) liveByEmpDay.set(k, []);
+            liveByEmpDay.get(k)!.push(s);
+          }
+          for (const [, list] of liveByEmpDay) {
+            if (list.length < 2) continue;
+            const rank = (s: any) => ({
+              auto: String((s as any)?.assignment_id || '').startsWith('SHIFT_AUTO_') ? 1 : 0,
+              draft: String((s as any)?.status || '').trim().toUpperCase() === 'DRAFT' ? 1 : 0,
+            });
+            const ranked = [...list].sort((a: any, b: any) => {
+              const ra = rank(a), rb = rank(b);
+              if (ra.auto !== rb.auto) return ra.auto - rb.auto; // ưu tiên ca HR xếp tay
+              if (ra.draft !== rb.draft) return ra.draft - rb.draft; // rồi ca đã publish
+              return String(a?.assignment_id || '').localeCompare(String(b?.assignment_id || ''));
+            });
+            const keepId = String((ranked[0] as any)?.assignment_id || '');
+            for (const s of ranked.slice(1)) {
+              const id = String((s as any)?.assignment_id || '');
+              if (!id || !id.startsWith('SHIFT_AUTO_')) continue;
+              if (String((s as any)?.status || '').trim().toUpperCase() !== 'DRAFT') continue;
+              if (!inBranch((s as any)?.branch_id)) continue;
+              autoDupIds.add(id);
+              autoDupKept.set(id, keepId);
+            }
+          }
+        }
+
         for (const shift of shifts) {
           const shiftStatus = String((shift as any).status || '').trim().toUpperCase();
           if (shiftStatus !== 'DRAFT') continue;
@@ -1417,6 +1556,17 @@ export class SchedulesService {
               employee_id: empId,
               date: day,
               shift_code: String((shift as any).shift_code || ''),
+            });
+            continue;
+          }
+          const aid = String((shift as any).assignment_id || '');
+          if (autoDupIds.has(aid)) {
+            skippedDuplicates.push({
+              assignment_id: aid,
+              employee_id: empId,
+              date: day,
+              shift_code: String((shift as any).shift_code || ''),
+              kept_assignment_id: autoDupKept.get(aid) || '',
             });
             continue;
           }
@@ -1450,9 +1600,13 @@ export class SchedulesService {
           }
         }
 
-        // Ca nháp trùng ngày OFF đã đăng ký là dữ liệu cũ (OFF được ưu tiên):
-        // hủy luôn để cổng NV không hiện "ca nháp" chen vào ngày nghỉ.
-        const cancelledOffIds = skippedOff.map((x) => x.assignment_id).filter(Boolean);
+        // Ca nháp trùng ngày OFF đã đăng ký là dữ liệu cũ (OFF được ưu tiên),
+        // hoặc ca BOT dư cùng ngày với ca khác → hủy luôn để cổng NV không hiện
+        // ca nháp/rác chen vào lịch.
+        const cancelledOffIds = [
+          ...skippedOff.map((x) => x.assignment_id),
+          ...skippedDuplicates.map((x) => x.assignment_id),
+        ].filter(Boolean);
         if (cancelledOffIds.length > 0) {
           const cancelBulk = (this.repo as any).cancelShiftAssignmentsBulk;
           if (typeof cancelBulk === 'function') {
@@ -1481,6 +1635,8 @@ export class SchedulesService {
           employeeIds: [...inWeekEmpIds].sort(),
           /** Ca nháp bị hủy vì trùng ngày OFF đã đăng ký (OFF được ưu tiên). */
           skippedOff,
+          /** Ca BOT tạo dư cùng ngày với ca khác (đã hủy, không publish). */
+          skippedDuplicates,
           bulkSheetPush,
         };
       },
