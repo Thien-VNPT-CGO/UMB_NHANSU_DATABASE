@@ -186,7 +186,12 @@ export function updateTicket(
 }
 
 export function deleteTicket(id: string) {
-  return request<{ ok: boolean }>(`/violations/tickets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return request<{
+    deleted: boolean;
+    payroll_reverted: boolean;
+    payroll_period?: string;
+    payroll_amount?: number;
+  }>(`/violations/tickets/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export function syncTicketDrive(id: string) {

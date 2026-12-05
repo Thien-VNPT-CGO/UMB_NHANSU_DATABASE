@@ -29,7 +29,7 @@ Hệ thống có **2 tài khoản**, mỗi tài khoản gắn với một mã PI
 | Quy chế Công Ty | Tra cứu, thêm, sửa, xóa lỗi vi phạm và mức phạt — đồng bộ realtime sang màn hình bắt lỗi. | Admin |
 | Bắt Lỗi Vi Phạm | Chọn nhân viên (tên + chi nhánh), thêm nhiều lỗi, tự cộng tổng. Admin được sửa mức phạt; nhân viên dùng mức phạt cố định theo quy chế. | Cả hai |
 | Phiếu Chờ Duyệt | Phiếu `Lưu tạm`; xem chi tiết, **nhập lại mức phạt từng lỗi** (VD giảm cho lần vi phạm đầu), lưu thay đổi, duyệt hoặc xóa. | Admin |
-| Phiếu Đã Duyệt | Kho phiếu đã duyệt, trạng thái PDF Drive + TRỪ KPI. Mức phạt đã khóa sau khi duyệt. | Admin |
+| Phiếu Đã Duyệt | Kho phiếu đã duyệt, trạng thái PDF Drive + TRỪ KPI. Mức phạt đã khóa sau khi duyệt; Admin có thể xóa phiếu để hoàn lại TRỪ KPI và gỡ ghi chú lỗi vi phạm trong bảng lương. | Admin |
 | Tài Khoản & Bảo Mật | Thông tin phiên làm việc, thẩm quyền theo vai trò, đổi PIN 8 số và cấp lại mật khẩu khẩn cấp. | Cả hai |
 
 Giao diện dùng nền sáng, thanh điều hướng cố định bên trái (thu gọn thành thanh dưới trên di động).
@@ -101,6 +101,16 @@ Khi duyệt phiếu:
 3. Phát realtime `data:updated` với `entity=payroll` (action `violation-approve`) để cổng kế toán
    tự tải lại bảng lương.
 4. Các trường `payroll_applied_amount`, `payroll_applied_at`, `payroll_period` chống cộng trùng.
+
+### 4.3. Xóa phiếu (Admin)
+
+Admin được xóa cả phiếu **Chưa duyệt** lẫn **Đã duyệt**:
+
+- Phiếu chưa duyệt: xóa khỏi `violationTickets`, không ảnh hưởng bảng lương.
+- Phiếu đã duyệt: trước khi xóa, hệ thống hoàn lại đúng số tiền đã cộng vào `tru_kpi` của kỳ lương
+  (`payroll_applied_amount`) và gỡ dòng tiêu đề + các dòng lỗi vi phạm của phiếu đó trong `Ghi chú`
+  bảng lương; sau đó phát realtime `entity=payroll` (action `violation-delete`) để cổng kế toán tải lại
+  ngay. Các phiếu khác cùng ngày/khác mã được giữ nguyên.
 
 ## 5. Phát triển & build
 

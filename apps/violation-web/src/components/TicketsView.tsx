@@ -143,6 +143,7 @@ export function TicketsView({ status, refreshKey, canManage = true }: Props) {
   const totalAmount = filtered.reduce((sum, ticket) => sum + (ticket.total_amount || 0), 0);
   const detail = tickets.find(ticket => ticket.ticket_id === detailId) || null;
   const approveTarget = tickets.find(ticket => ticket.ticket_id === approveId) || null;
+  const deleteTarget = tickets.find(ticket => ticket.ticket_id === deleteId) || null;
 
   // Khởi tạo bản nháp số tiền khi mở một phiếu khác. Cập nhật realtime không
   // ghi đè bản đang sửa để tránh mất thao tác của người dùng.
@@ -237,11 +238,17 @@ export function TicketsView({ status, refreshKey, canManage = true }: Props) {
 
   const doDelete = async () => {
     if (!deleteId) return;
+    const target = tickets.find(ticket => ticket.ticket_id === deleteId);
     setBusyId(deleteId);
     try {
-      await deleteTicket(deleteId);
+      const result = await deleteTicket(deleteId);
       setTickets(current => current.filter(ticket => ticket.ticket_id !== deleteId));
-      toast('Đã xóa phiếu vi phạm.', 'success');
+      toast(
+        result?.payroll_reverted || target?.status === 'APPROVED'
+          ? 'Đã xóa phiếu vi phạm và hoàn lại khoản TRỪ KPI trên bảng lương.'
+          : 'Đã xóa phiếu vi phạm.',
+        'success',
+      );
       if (detailId === deleteId) setDetailId('');
       setDeleteId('');
     } catch (error) {
@@ -444,6 +451,17 @@ export function TicketsView({ status, refreshKey, canManage = true }: Props) {
                       Đồng bộ Drive
                     </button>
                   ) : null}
+                  {canManage ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm btn-danger-ghost"
+                      onClick={() => setDeleteId(ticket.ticket_id)}
+                      title="Xóa phiếu và hoàn lại TRỪ KPI"
+                      aria-label={`Xóa phiếu ${ticket.ticket_code}`}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  ) : null}
                 </>
               ) : null}
             </div>
@@ -483,16 +501,28 @@ export function TicketsView({ status, refreshKey, canManage = true }: Props) {
                     <Gavel size={16} /> Duyệt phiếu
                   </button>
                 </>
-              ) : detail.status === 'APPROVED' && canManage && detail.drive_sync_status !== 'SYNCED' ? (
-                <button
-                  type="button"
-                  className="btn btn-gold"
-                  onClick={() => void doSync(detail)}
-                  disabled={busyId === detail.ticket_id}
-                >
-                  {busyId === detail.ticket_id ? <Loader2 size={16} className="spin" /> : <CloudUpload size={16} />}
-                  Đồng bộ Drive
-                </button>
+              ) : detail.status === 'APPROVED' && canManage ? (
+                <>
+                  {detail.drive_sync_status !== 'SYNCED' ? (
+                    <button
+                      type="button"
+                      className="btn btn-gold"
+                      onClick={() => void doSync(detail)}
+                      disabled={busyId === detail.ticket_id}
+                    >
+                      {busyId === detail.ticket_id ? <Loader2 size={16} className="spin" /> : <CloudUpload size={16} />}
+                      Đồng bộ Drive
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-danger-ghost"
+                    onClick={() => setDeleteId(detail.ticket_id)}
+                    title="Xóa phiếu và hoàn lại TRỪ KPI"
+                  >
+                    <Trash2 size={16} /> Xóa phiếu
+                  </button>
+                </>
               ) : null}
             </>
           ) : null
@@ -671,7 +701,20 @@ export function TicketsView({ status, refreshKey, canManage = true }: Props) {
       <ConfirmDialog
         open={!!deleteId}
         title="Xóa phiếu vi phạm?"
-        message="Phiếu đang chờ duyệt sẽ bị xóa vĩnh viễn khỏi hệ thống."
+        message={
+          deleteTarget?.status === 'APPROVED' ? (
+            <>
+              Phiếu <strong>{deleteTarget.ticket_code}</strong> của <strong>{deleteTarget.employee_name}</strong> sẽ bị
+              xóa vĩnh viễn khỏi hệ thống.
+              <br />
+              Khoản <strong className="text-red">{money(deleteTarget.payroll_applied_amount ?? deleteTarget.total_amount)}</strong>{' '}
+              đã trừ vào TRỪ KPI kỳ <strong>{monthLabel(deleteTarget.payroll_period || deleteTarget.period)}</strong> và các
+              dòng lỗi vi phạm trong ghi chú bảng lương cũng sẽ được gỡ bỏ.
+            </>
+          ) : (
+            'Phiếu đang chờ duyệt sẽ bị xóa vĩnh viễn khỏi hệ thống.'
+          )
+        }
         confirmLabel="Xóa phiếu"
         tone="danger"
         busy={busyId === deleteId}

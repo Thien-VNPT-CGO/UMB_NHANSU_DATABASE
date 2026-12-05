@@ -9420,11 +9420,16 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
 
   app.delete('/violations/tickets/:id', violationAuth, requireViolationAdmin, async (req: any, res) => {
     try {
-      const ok = await deleteViolationTicket(adapter, req.params.id, violationActor(req));
-      if (!ok) return res.status(400).json({ error: 'TICKET_NOT_DELETABLE', message: 'Chỉ có thể xóa phiếu đang chờ duyệt.' });
+      const result = await deleteViolationTicket(adapter, req.params.id, violationActor(req));
+      if (!result.deleted) return res.status(404).json({ error: 'TICKET_NOT_FOUND', message: 'Không tìm thấy phiếu vi phạm.' });
       await flushViolationSettings();
       broadcastUpdate('violations', { action: 'ticket-delete', id: req.params.id });
-      res.json({ ok });
+      if (result.payroll_reverted) {
+        // Báo cổng kế toán tải lại bảng lương: khoản TRỪ KPI + dòng lỗi vi phạm
+        // của phiếu vừa xóa đã được hoàn tác.
+        broadcastUpdate('payroll', { action: 'violation-delete', id: req.params.id, period: result.payroll_period });
+      }
+      res.json(result);
     } catch (err: any) {
       res.status(400).json({ error: 'DELETE_TICKET_FAILED', message: err?.message || 'FAILED' });
     }
@@ -10737,6 +10742,19 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       res.json(ticket);
     } catch (err: any) {
       res.status(500).json({ error: 'SUPPORT_TICKET_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  // Lịch sử yêu cầu xử lý tự động (nhóm Nội bộ) để đối chiếu ai yêu cầu gì.
+  app.get('/support/audit', authMiddleware, requireRole(SUPPORT_VIEW_ROLES), async (req, res) => {
+    try {
+      const limit = Math.max(1, Math.min(500, Number((req.query as any)?.limit) || 100));
+      const chatId = String((req.query as any)?.chatId || '').trim();
+      const action = String((req.query as any)?.action || '').trim();
+      const entries = await listSupportAudit({ chatId, action, limit });
+      res.json(entries);
+    } catch (err: any) {
+      res.status(500).json({ error: 'SUPPORT_AUDIT_FAILED', message: err?.message || String(err) });
     }
   });
 

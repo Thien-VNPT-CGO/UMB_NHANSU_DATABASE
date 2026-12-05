@@ -940,18 +940,44 @@ export async function approveViolationTicket(
   return next;
 }
 
+export interface DeleteViolationTicketResult {
+  deleted: boolean;
+  /** Phiếu đã duyệt và đã hoàn lại khoản TRỪ KPI + dòng ghi chú trong kỳ lương. */
+  payroll_reverted: boolean;
+  payroll_period?: string;
+  payroll_amount?: number;
+}
+
 export async function deleteViolationTicket(
   repo: ISheetsRepository,
   ticketId: string,
   actor?: ViolationActor,
-): Promise<boolean> {
+): Promise<DeleteViolationTicketResult> {
   if (actor && actor.role !== 'ADMIN') throw new Error('FORBIDDEN');
   const tickets = await listViolationTickets(repo);
   const ticket = tickets.find(t => t.ticket_id === ticketId);
-  if (!ticket || ticket.status === 'APPROVED') return false;
+  if (!ticket) return { deleted: false, payroll_reverted: false };
+
+  // Phiếu đã duyệt đã cộng vào TRỪ KPI + ghi chú của kỳ lương. Khi Admin xóa
+  // phiếu, hoàn lại đúng số tiền và xóa các dòng lỗi vi phạm của phiếu đó để
+  // bảng lương/kế toán không còn ghi nhận khoản phạt này nữa.
+  let reverted: { reverted: boolean; period?: string; amount: number } = {
+    reverted: false,
+    period: ticket.payroll_period || ticket.period,
+    amount: 0,
+  };
+  if (ticket.status === 'APPROVED' && ticket.payroll_applied_at) {
+    reverted = await revertPayrollDeduction(repo, ticket);
+  }
+
   const next = tickets.filter(t => t.ticket_id !== ticketId);
   await persistSettings(repo, { [VIOLATION_TICKETS_KEY]: next });
-  return true;
+  return {
+    deleted: true,
+    payroll_reverted: reverted.reverted,
+    payroll_period: reverted.period,
+    payroll_amount: reverted.amount || undefined,
+  };
 }
 
 /**
@@ -1002,6 +1028,75 @@ export async function updateViolationTicket(
 }
 
 // ---------------------------------------------------------------- payroll KPI
+function violationNoteHeader(ticket: ViolationTicket): string {
+  return `[VI PHẠM ${shortDate(ticket.violation_date)}] Phiếu ${ticket.ticket_code}`;
+}
+
+/**
+ * Bỏ đúng khối ghi chú do applyPayrollDeduction sinh ra cho phiếu này. Mỗi phiếu
+ * được ghi thành 1 dòng tiêu đề `[VI PHẠM dd/mm/yyyy] Phiếu <MÃ> — Tổng phạt ...`
+ * kèm các dòng lỗi ngay bên dưới, nên chỉ cần bỏ tiêu đề + các dòng lỗi liền kề
+ * (không đụng tới phiếu khác cùng ngày).
+ */
+function stripViolationTicketNote(note: string, ticket: ViolationTicket): string {
+  const headerPrefix = violationNoteHeader(ticket);
+  const datePrefix = `[VI PHẠM ${shortDate(ticket.violation_date)}]`;
+  const lines = String(note || '').split('\n');
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (line.startsWith(headerPrefix)) {
+      skipping = true;
+      continue;
+    }
+    if (skipping) {
+      const isHeaderLine = line.startsWith(`${datePrefix} Phiếu `);
+      const isItemLine = line.startsWith(datePrefix) && !isHeaderLine;
+      if (isItemLine) continue;
+      skipping = false;
+    }
+    kept.push(line);
+  }
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Hoàn tác khoản TRỪ KPI + ghi chú của một phiếu đã duyệt (dùng khi Admin xóa
+ * phiếu vi phạm). Idempotent theo ghi chú: nếu dòng tiêu đề của phiếu không còn
+ * trong kỳ lương (đã hoàn tác trước đó) thì không trừ lần hai.
+ */
+export async function revertPayrollDeduction(
+  repo: ISheetsRepository,
+  ticket: ViolationTicket,
+): Promise<{ reverted: boolean; period?: string; amount: number }> {
+  if (!ticket.employee_id) return { reverted: false, amount: 0 };
+  const amount = Math.round(Number(ticket.payroll_applied_amount ?? ticket.total_amount) || 0);
+  const period = ticket.payroll_period || ticket.period || ticket.violation_date.slice(0, 7);
+  if (amount <= 0) return { reverted: false, period, amount: 0 };
+
+  const inputs = await repo.getPayrollInputs(period).catch(() => []);
+  const existing = (inputs as any[]).find(i => String(i.employee_id) === String(ticket.employee_id));
+  if (!existing) return { reverted: false, period, amount: 0 };
+
+  const prevNote = String(existing.note || '');
+  if (!prevNote.includes(violationNoteHeader(ticket))) {
+    // Ghi chú của phiếu đã được gỡ trước đó — tránh trừ TRỪ KPI hai lần.
+    return { reverted: false, period, amount: 0 };
+  }
+
+  const note = stripViolationTicketNote(prevNote, ticket);
+  await repo.upsertPayrollInput({
+    ...existing,
+    period,
+    employee_id: ticket.employee_id,
+    tru_kpi: Math.max(0, Math.round(Number(existing.tru_kpi || 0) - amount)),
+    note: note || undefined,
+    updatedBy: 'VIOLATION_PORTAL',
+    updatedAt: new Date().toISOString(),
+  } as any);
+  return { reverted: true, period, amount };
+}
+
 export async function applyPayrollDeduction(repo: ISheetsRepository, ticket: ViolationTicket): Promise<void> {
   if (!ticket.employee_id) throw new Error('MISSING_EMPLOYEE');
   const amount = Math.round(Number(ticket.total_amount) || 0);
@@ -1024,10 +1119,26 @@ export async function applyPayrollDeduction(repo: ISheetsRepository, ticket: Vio
   };
 
   const dateLabel = shortDate(ticket.violation_date);
-  const itemLines = ticket.items.map(it => `[VI PHẠM ${dateLabel}] ${it.name}: ${vnd(it.fine_amount)}`);
-  const header = `[VI PHẠM ${dateLabel}] Phiếu ${ticket.ticket_code} — Tổng phạt ${vnd(amount)}`;
+  const notePrefix = `[VI PHẠM ${dateLabel}]`;
+  const header = `${notePrefix} Phiếu ${ticket.ticket_code} — Tổng phạt ${vnd(amount)}`;
+  // Ghi chú tự do của phiếu vi phạm (mô tả tình huống, người chứng kiến, biên bản…)
+  // phải đi kèm số tiền phạt vào đúng dòng nhập tay của NV/đúng tháng. Mỗi dòng
+  // đều mở đầu bằng tiền tố [VI PHẠM dd/mm/yyyy] để khi xóa phiếu có thể gỡ đúng
+  // khối ghi chú mà không đụng ghi chú khác.
+  const ticketNoteLines = String(ticket.note || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map((line, index) => `${notePrefix} ${index === 0 ? 'Ghi chú:' : '         '} ${line}`);
+  const itemLines = ticket.items.map(it => {
+    const fineLabel = Number(it.fine_amount) > 0
+      ? vnd(it.fine_amount)
+      : (it.fine_note || 'Theo quy chế');
+    const extraNote = Number(it.fine_amount) > 0 && it.fine_note ? ` (${it.fine_note})` : '';
+    return `${notePrefix} ${it.name}: ${fineLabel}${extraNote}`;
+  });
   const prevNote = String(base.note || '').trim();
-  const note = [prevNote, header, ...itemLines].filter(Boolean).join('\n');
+  const note = [prevNote, header, ...ticketNoteLines, ...itemLines].filter(Boolean).join('\n');
 
   await repo.upsertPayrollInput({
     ...base,
