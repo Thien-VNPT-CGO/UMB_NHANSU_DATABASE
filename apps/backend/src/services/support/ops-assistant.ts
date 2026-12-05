@@ -1058,6 +1058,9 @@ function adjustmentView(item: any, employees: Map<string, any>): Record<string, 
     branch_id: a.branch_id || '',
     shift_code: a.shift_code || '',
     shift_date: a.shift_date || '',
+    shift_start_at: a.shift_start_at || '',
+    shift_end_at: a.shift_end_at || '',
+    shift_status: a.shift_status || '',
     reason: a.reason || '',
     minutes_requested: Number(a.minutes_requested) || 0,
     minutes_approved: Number(a.minutes_approved) || 0,
@@ -1435,18 +1438,18 @@ export function createOpsExecutor(deps: OpsExecutorDeps): (name: string, args: a
   const hrOverview = async (args: any) => {
     assertDomain('EMPLOYEE');
     const all = await allEmployees();
-    const countBy = (key: string): Record<string, number> => {
+    const branch = foldText(args?.branch);
+    const scoped = branch
+      ? all.filter((e: any) => foldText(e.default_branch_id).includes(branch))
+      : all;
+    const countBy = (key: string, rows: any[] = scoped): Record<string, number> => {
       const out: Record<string, number> = {};
-      for (const item of all) {
+      for (const item of rows) {
         const value = String((item as any)?.[key] || 'UNKNOWN');
         out[value] = (out[value] || 0) + 1;
       }
       return out;
     };
-    const branch = foldText(args?.branch);
-    const scoped = branch
-      ? all.filter((e: any) => foldText(e.default_branch_id).includes(branch))
-      : all;
     const month = context.todayVn.slice(0, 7);
     const probation = scoped
       .filter((e: any) => String(e.employment_status || '').toUpperCase() === 'PROBATION')
