@@ -1,4 +1,4 @@
-import { BRANCHES, isBranchScheduleHidden } from '@ubm/shared';
+import { isBranchScheduleHidden } from '@ubm/shared';
 import { ISheetsRepository } from '../repositories/sheets.interface.js';
 import { AutoScheduleService, canonicalBranch } from './auto-schedule.service.js';
 import { normSheetDate } from './employees.service.js';
@@ -114,10 +114,11 @@ async function saveState(repo: ISheetsRepository, state: AutoPublishState): Prom
 }
 
 function visibleStoreBranches(rows: any[]): string[] {
-  // Adapter có thể trả rỗng lúc mới khởi động (chưa pull xong) → dùng danh sách
-  // mặc định trong shared để không bỏ sót chi nhánh.
-  const usingFallback = !(Array.isArray(rows) && rows.length > 0);
-  const list = usingFallback ? (BRANCHES as any[]) : rows;
+  // KHÔNG fallback về hằng số khi adapter trả rỗng: lúc mới khởi động chưa pull
+  // xong, fallback sẽ bỏ qua cờ CLOSED/schedule_visible=false và có thể publish
+  // nhầm chi nhánh đã khóa. Rỗng → tick sau thử lại.
+  const list = Array.isArray(rows) ? rows : [];
+  if (list.length === 0) return [];
   const byId = new Map<string, any>();
   for (const row of list) {
     const id = canonicalBranch(row?.id || row?.branch_id);
@@ -125,9 +126,8 @@ function visibleStoreBranches(rows: any[]): string[] {
   }
   return STORE_BRANCH_IDS.filter((id) => {
     const row = byId.get(canonicalBranch(id));
-    // Có dữ liệu chi nhánh nhưng không tìm thấy → chi nhánh đã bị xóa: bỏ qua.
-    if (!row) return usingFallback;
-    return !isBranchScheduleHidden(row);
+    // Không có trong DANH_SACH_CHI_NHANH hoặc đã CLOSED/ẩn lịch → bỏ qua.
+    return !!row && !isBranchScheduleHidden(row);
   });
 }
 
@@ -194,6 +194,12 @@ export async function autoPublishWeeklySchedulesTick(
     }
 
     const branches = visibleStoreBranches(branchRows || []);
+    // Chưa có dữ liệu chi nhánh (hoặc tất cả đang khóa) → không publish gì,
+    // tick sau thử lại khi DANH_SACH_CHI_NHANH đã nạp.
+    if (branches.length === 0) {
+      return { ran: false, reason: 'no-active-branch' };
+    }
+
     for (const branchId of branches) {
       if (state.branches[branchId]) {
         results.push({

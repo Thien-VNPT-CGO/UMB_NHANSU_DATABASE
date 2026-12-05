@@ -11,10 +11,13 @@
 
 ## Job làm gì?
 
-Với 4 chi nhánh cửa hàng (`CN130`, `CN261`, `CN120`, `CN111`):
+Với các chi nhánh cửa hàng đang hoạt động (`CN130`, `CN261`, `CN111`,
+`CN120` — chi nhánh nào `CLOSED` hoặc `schedule_visible = false` sẽ tự bỏ qua):
 
 1. Bỏ qua chi nhánh đã ngừng hoạt động hoặc bị ẩn lịch (`CLOSED` /
-   `schedule_visible = false`).
+   `schedule_visible = false`). Nếu chưa nạp được `DANH_SACH_CHI_NHANH`, job
+   không fallback về danh sách cứng — tick sau thử lại để tránh publish nhầm
+   chi nhánh đã khóa.
 2. Nếu HR đã publish tay tuần đó → không đụng vào, chỉ ghi mốc.
 3. Ngược lại, BOT tự xếp ca còn trống cho tuần kế tiếp (trừ 2 ngày OFF nhân
    viên đã đăng ký), rồi publish toàn bộ ca của chi nhánh.

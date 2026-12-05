@@ -163,6 +163,17 @@ test('auto-publish: HR đã publish tay trước đó thì không đụng vào',
   assert.equal(repo.notificationInbox.length, 0, 'không gửi thông báo trùng');
 });
 
+test('auto-publish: chưa nạp được danh sách chi nhánh thì không publish (tránh nhầm chi nhánh khóa)', async () => {
+  const { repo, deps } = setup();
+  repo.branches = [];
+
+  const res = await autoPublishWeeklySchedulesTick(repo, deps, SAT_0915);
+
+  assert.equal(res.ran, false);
+  assert.equal(res.reason, 'no-active-branch');
+  assert.equal(repo.shifts.length, 0);
+});
+
 test('auto-publish: chi nhánh đã ngừng hoạt động/ẩn lịch bị bỏ qua', async () => {
   const { repo, deps } = setup();
   repo.branches = repo.branches.map((b) =>
