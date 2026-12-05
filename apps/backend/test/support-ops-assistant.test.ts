@@ -418,11 +418,49 @@ function fakePayroll(overrides: any = {}) {
     getEmployeeAccounting: async () => (null),
     getFinanceTimesheet: async (period: string) => ({
       period,
-      rows: [],
-      officialCount: 0,
-      probationCount: 0,
-      totalHours: 0,
-      totalSalary: 0,
+      fromDate: `${period}-01`,
+      toDate: `${period}-31`,
+      daysInMonth: 31,
+      branchScope: '*',
+      formula: { rateTV: 20_000, rateCT: 25_000 },
+      totals: {
+        employees: 2,
+        totalShifts: 10,
+        full: 8,
+        partial: 1,
+        absent: 1,
+        hours: 80,
+        standardPay: 2_000_000,
+        deduction: 50_000,
+        bonus: 0,
+        netPay: 1_950_000,
+      },
+      rows: [{
+        employeeId: 'E1',
+        employeeCode: 'UBM_NV1',
+        fullName: 'Nguyễn Văn A',
+        branchId: 'CN130',
+        stage: 'OFFICIAL',
+        group: 'STORE',
+        payMode: 'SHIFT',
+        rate: 25_000,
+        totalShifts: 10,
+        full: 8,
+        partial: 1,
+        absent: 1,
+        hours: 80,
+        tvHours: 0,
+        tvPay: 0,
+        ctHours: 80,
+        ctPay: 2_000_000,
+        standardPay: 2_000_000,
+        monthlyBase: 0,
+        allowance: 0,
+        deduction: 50_000,
+        bonus: 0,
+        netPay: 1_950_000,
+        shifts: [],
+      }],
     }),
     ...overrides,
   };
@@ -533,6 +571,22 @@ test('executor: Kế toán chạy được công cụ lương nhưng bị chặn
   await assert.rejects(() => run('search_employees', {}), /không có quyền tra cứu/);
   await assert.rejects(() => run('list_violations', {}), /không có quyền tra cứu/);
   await assert.rejects(() => run('search_candidates', {}), /không có quyền tra cứu/);
+});
+
+test('get_finance_timesheet: map đúng cấu trúc totals/rows của PayrollService', async () => {
+  const run = opsExecutor('FINANCE');
+  const data: any = await run('get_finance_timesheet', { period: '2026-11' });
+  assert.equal(data.period, '2026-11');
+  assert.equal(data.totals.employees, 2);
+  assert.equal(data.totals.total_shifts, 10);
+  assert.equal(data.totals.absent_shifts, 1);
+  assert.equal(data.totals.net_pay_text, '1.950.000 đ');
+  assert.equal(data.rows.length, 1);
+  assert.equal(data.rows[0].employee_code, 'UBM_NV1');
+  assert.equal(data.rows[0].total_shifts, 10);
+  assert.equal(data.rows[0].full, 8);
+  assert.equal(data.rows[0].absent, 1);
+  assert.equal(data.rows[0].net_pay_text, '1.950.000 đ');
 });
 
 test('executor: HR không xem được lương, Giám đốc xem được cả HR + kế toán', async () => {

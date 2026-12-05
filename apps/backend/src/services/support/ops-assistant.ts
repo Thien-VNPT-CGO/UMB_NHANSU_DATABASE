@@ -1696,6 +1696,8 @@ export function createOpsExecutor(deps: OpsExecutorDeps): (name: string, args: a
         done: !!step.done,
         open: !!step.open,
         locked: !!step.locked,
+        stat: step.stat || '',
+        reason: step.reason || '',
         completed_at: step.completedAt || '',
       })),
       batches: data?.batches || [],
@@ -1749,8 +1751,33 @@ export function createOpsExecutor(deps: OpsExecutorDeps): (name: string, args: a
     const period = parsePayrollPeriod(args?.period, context.todayVn) || currentPeriod;
     const out: Record<string, any> = { employee: employeeView(employee), period };
     if (deps.payrollService?.getEmployeeAccounting) {
-      out.accounting = await deps.payrollService
+      const acc: any = await deps.payrollService
         .getEmployeeAccounting(period, employee.employee_id).catch(() => null);
+      out.accounting = acc
+        ? {
+          entered: !!acc.entered,
+          updated_at: acc.updatedAt || '',
+          pay_mode: acc.payMode || '',
+          base_salary: Number(acc.luongCb) || 0,
+          base_salary_text: formatVnd(acc.luongCb),
+          allowance: Number(acc.allowance) || 0,
+          allowance_text: formatVnd(acc.allowance),
+          shift_pay: Number(acc.standardPay) || 0,
+          ot_extra: Number(acc.otExtra) || 0,
+          bonus_extra: Number(acc.bonusExtra) || 0,
+          deduction_kpi: Number(acc.truKpi) || 0,
+          late_deduction: Number(acc.deduction) || 0,
+          advance: Number(acc.ungLuong) || 0,
+          uniform: Number(acc.dongPhuc) || 0,
+          total_income: Number(acc.tongCong) || 0,
+          total_income_text: formatVnd(acc.tongCong),
+          total_salary: Number(acc.tongLuong) || 0,
+          total_salary_text: formatVnd(acc.tongLuong),
+          net_pay: Number(acc.thucLanh) || 0,
+          net_pay_text: formatVnd(acc.thucLanh),
+          note: acc.note || '',
+        }
+        : null;
     }
     if (deps.payrollService?.getEmployeePayslips) {
       const allSlips = await deps.payrollService
@@ -1774,20 +1801,28 @@ export function createOpsExecutor(deps: OpsExecutorDeps): (name: string, args: a
     const getTimesheet = need(deps.payrollService?.getFinanceTimesheet, 'Bảng chấm công kế toán');
     const data: any = await getTimesheet(period, String(args?.branch || '*'));
     const rows: any[] = Array.isArray(data?.rows) ? data.rows : [];
+    const totals: any = data?.totals || {};
     const limit = Math.max(1, Math.min(200, Number(args?.limit) || 60));
     return {
       period: data?.period || period,
-      official_count: Number(data?.officialCount) || 0,
-      probation_count: Number(data?.probationCount) || 0,
-      zero_hour_count: Number(data?.zeroHourCount) || 0,
-      total_hours: Number(data?.totalHours) || 0,
-      total_salary: Number(data?.totalSalary) || 0,
-      total_salary_text: formatVnd(data?.totalSalary),
-      official_hours: Number(data?.officialHours) || 0,
-      probation_hours: Number(data?.probationHours) || 0,
-      official_salary: Number(data?.officialSalary) || 0,
-      probation_salary: Number(data?.probationSalary) || 0,
-      run_status: data?.runStatus || '',
+      from_date: data?.fromDate || '',
+      to_date: data?.toDate || '',
+      days_in_month: Number(data?.daysInMonth) || 0,
+      branch_scope: data?.branchScope || args?.branch || '*',
+      formula: data?.formula || {},
+      totals: {
+        employees: Number(totals.employees) || 0,
+        total_shifts: Number(totals.totalShifts) || 0,
+        full_shifts: Number(totals.full) || 0,
+        partial_shifts: Number(totals.partial) || 0,
+        absent_shifts: Number(totals.absent) || 0,
+        hours: Number(totals.hours) || 0,
+        standard_pay: Number(totals.standardPay) || 0,
+        deduction: Number(totals.deduction) || 0,
+        bonus: Number(totals.bonus) || 0,
+        net_pay: Number(totals.netPay) || 0,
+        net_pay_text: formatVnd(totals.netPay),
+      },
       total_rows: rows.length,
       returned: Math.min(rows.length, limit),
       rows: rows.slice(0, limit).map((row: any) => ({
@@ -1796,15 +1831,24 @@ export function createOpsExecutor(deps: OpsExecutorDeps): (name: string, args: a
         branch: row.branchId,
         group: row.group,
         stage: row.stage,
+        pay_mode: row.payMode,
         rate: row.rate,
-        shifts: row.shifts,
-        absent_shifts: row.absentShifts,
+        total_shifts: row.totalShifts,
+        full: row.full,
+        partial: row.partial,
+        absent: row.absent,
         hours: row.hours,
         tv_hours: row.tvHours,
         ct_hours: row.ctHours,
-        salary: row.salary,
-        salary_text: formatVnd(row.salary),
+        tv_pay: row.tvPay,
+        ct_pay: row.ctPay,
+        standard_pay: row.standardPay,
+        monthly_base: row.monthlyBase,
+        allowance: row.allowance,
         deduction: row.deduction,
+        bonus: row.bonus,
+        net_pay: row.netPay,
+        net_pay_text: formatVnd(row.netPay),
       })),
       note: rows.length > limit ? `Chỉ hiển thị ${limit}/${rows.length} nhân viên.` : '',
     };
