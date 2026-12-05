@@ -13,7 +13,7 @@
  */
 
 import { evaluateCandidateAiScore } from '../ai-scorer.js';
-import { chatCompletionRaw, getAiModel } from './ai.client.js';
+import { chatCompletionRaw, getOpsAiModel } from './ai.client.js';
 
 export const OPS_READ_ROLES = ['HR', 'ADMIN', 'DIRECTOR'] as const;
 export const OPS_WRITE_ROLES = ['HR', 'ADMIN'] as const;
@@ -627,7 +627,7 @@ export async function runOpsAgent(input: OpsAgentInput): Promise<OpsAgentResult>
 
   for (let round = 0; round < 6; round++) {
     const body: Record<string, unknown> = {
-      model: getAiModel(),
+      model: getOpsAiModel(),
       temperature: 0.1,
       max_tokens: 1400,
       messages,

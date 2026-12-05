@@ -7,6 +7,7 @@ import {
   getAiKey,
   getAiModel,
   getAiReasoningEffort,
+  getOpsAiModel,
   isAiConfigured,
   isGeminiEndpoint,
 } from '../src/services/support/ai.client.js';
@@ -20,6 +21,7 @@ const ENV_KEYS = [
   'OPENAI_BASE_URL',
   'SUPPORT_AI_MODEL',
   'OPENAI_MODEL',
+  'SUPPORT_OPS_AI_MODEL',
   'SUPPORT_AI_REASONING_EFFORT',
 ];
 
@@ -112,6 +114,15 @@ test('getAiReasoningEffort: Gemini mặc định low, có thể tắt bằng off
   });
   withEnv({ OPENAI_API_KEY: 'sk-openai' }, () => {
     assert.equal(getAiReasoningEffort(), '');
+  });
+});
+
+test('getOpsAiModel: model riêng cho trợ lý vận hành', () => {
+  withEnv({ GEMINI_API_KEY: GEMINI_KEY }, () => {
+    assert.equal(getOpsAiModel(), GEMINI_DEFAULT_MODEL);
+  });
+  withEnv({ GEMINI_API_KEY: GEMINI_KEY, SUPPORT_OPS_AI_MODEL: 'gemini-3.5-flash-lite' }, () => {
+    assert.equal(getOpsAiModel(), 'gemini-3.5-flash-lite');
   });
 });
 

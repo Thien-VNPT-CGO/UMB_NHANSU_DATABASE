@@ -82,6 +82,14 @@ export function getAiModel(): string {
 }
 
 /**
+ * Model riêng cho trợ lý vận hành (chat tra cứu/đặt lịch) — ưu tiên model
+ * nhanh, rẻ hơn model chẩn đoán sự cố. Mặc định dùng chung getAiModel().
+ */
+export function getOpsAiModel(): string {
+  return readEnv('SUPPORT_OPS_AI_MODEL') || getAiModel();
+}
+
+/**
  * Mức suy luận gửi kèm (Gemini 3/4 luôn "thinking", để mức thấp cho nhanh
  * và tiết kiệm hạn mức free). Có thể ghi đè bằng SUPPORT_AI_REASONING_EFFORT,
  * đặt "off" để không gửi tham số này.

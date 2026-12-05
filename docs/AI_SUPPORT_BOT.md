@@ -208,9 +208,12 @@ Sau khi xác minh PIN, **Admin / HR / Giám đốc** có thể hỏi hoặc ra l
 ```env
 SUPPORT_AI_API_KEY=AIza...                     # https://aistudio.google.com/apikey
 SUPPORT_AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
-SUPPORT_AI_MODEL=gemini-4-hydrogen
+SUPPORT_AI_MODEL=gemini-4-hydrogen             # chẩn đoán sự cố + đọc ảnh
+SUPPORT_OPS_AI_MODEL=gemini-3.5-flash-lite     # chat vận hành cho phản hồi nhanh
 SUPPORT_AI_REASONING_EFFORT=low                # giảm thinking, phản hồi nhanh
 ```
+
+- `SUPPORT_OPS_AI_MODEL` là tuỳ chọn: nếu bỏ trống, trợ lý vận hành dùng chung `SUPPORT_AI_MODEL`. Đo thực tế trên VPS: `gemini-3.5-flash-lite` gọi tool ~3s (Hydrogen ~29s lần đầu), nên tách ra để chat không bị chờ lâu.
 
 - Có thể chỉ đặt `GEMINI_API_KEY`; hệ thống tự nhận diện key `AIza…` và dùng base URL + model Gemini mặc định.
 - Bản free tier dùng nội dung gửi lên để cải thiện sản phẩm — nếu cần kín dữ liệu ứng viên thì chuyển sang bản trả phí (Gemini 4 Hydrogen ~$1.50/1M token input).
