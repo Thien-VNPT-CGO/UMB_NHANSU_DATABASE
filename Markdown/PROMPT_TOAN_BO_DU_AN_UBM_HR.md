@@ -430,6 +430,7 @@ Tắt êm (SIGTERM/SIGINT): `gracefulShutdown` — `flushSheetsWrites(20s)`, `se
 | CORS | `CORS_ORIGINS` | Hỗ trợ wildcard `*.vercel.app` |
 | Rate limit | `AUTH_RATE_LIMIT_MAX=60`, `GENERAL_RATE_LIMIT_MAX=1000` | |
 | Weekly-off | `WEEKLY_OFF_TZ_OFFSET_HOURS=7`, `WEEKLY_OFF_REMINDER_MINUTES=5`, `WEEKLY_OFF_RESET_PASS` | |
+| Auto-publish lịch | `AUTO_PUBLISH_SCHEDULE_ENABLED=true`, `AUTO_PUBLISH_SCHEDULE_DELAY_MINUTES=10` | Tự publish lịch tuần sau khi cổng OFF đóng T7 09:00; xem `docs/AUTO_PUBLISH_SCHEDULE.md` |
 | Sheets | `GOOGLE_SERVICE_ACCOUNT_JSON` (hoặc EMAIL + PRIVATE_KEY), `SPREADSHEET_ID`, `CANDIDATE_SPREADSHEET_ID`, `SHEETS_SYNC_INTERVAL_MS=5000`, `SHEETS_WEBHOOK_SECRET` | Thiếu webhook secret ⇒ webhook luôn 403 |
 | Drive | `GOOGLE_DRIVE_FOLDER_ID` | Trống = không upload Drive |
 | Photo | `ATTENDANCE_PHOTO_DIR` | Đĩa ảnh tạm |

@@ -1,0 +1,45 @@
+# Tự động phát hành lịch làm việc sau khi đóng cổng OFF
+
+## Khi nào chạy?
+
+- Cổng đăng ký 2 ngày OFF/tuần đóng lúc **Thứ 7 09:00 (giờ VN)**.
+- Server chờ thêm **10 phút** (mặc định) rồi tự chạy job auto-publish.
+- Khung chạy: **Thứ 7 09:10 → Chủ nhật 23:59**. Sang Thứ 2 thì bỏ qua để không
+  phát hành lịch muộn khi tuần mới đã bắt đầu.
+- Nếu server restart trong khung này, job tự chạy lại và bỏ qua các chi nhánh
+  đã hoàn tất (mốc lưu trong `systemSettings.autoPublishSchedule`).
+
+## Job làm gì?
+
+Với 4 chi nhánh cửa hàng (`CN130`, `CN261`, `CN120`, `CN111`):
+
+1. Bỏ qua chi nhánh đã ngừng hoạt động hoặc bị ẩn lịch (`CLOSED` /
+   `schedule_visible = false`).
+2. Nếu HR đã publish tay tuần đó → không đụng vào, chỉ ghi mốc.
+3. Ngược lại, BOT tự xếp ca còn trống cho tuần kế tiếp (trừ 2 ngày OFF nhân
+   viên đã đăng ký), rồi publish toàn bộ ca của chi nhánh.
+4. Gửi thông báo `schedule.published` cho từng nhân viên có ca.
+5. Bắn realtime `data:updated` (entity `schedules`) và đẩy tin vào HR feed.
+
+Khối Văn Phòng không nằm trong job này vì lịch hành chính của VP đã được tạo ở
+trạng thái `PUBLISHED` ngay khi tạo tài khoản nhân viên.
+
+## Cấu hình
+
+| Biến môi trường | Mặc định | Ý nghĩa |
+|---|---|---|
+| `AUTO_PUBLISH_SCHEDULE_ENABLED` | `true` | `false` để tắt hoàn toàn auto-publish |
+| `AUTO_PUBLISH_SCHEDULE_DELAY_MINUTES` | `10` | Số phút chờ sau T7 09:00 trước khi publish |
+| `WEEKLY_OFF_TZ_OFFSET_HOURS` | `7` | Múi giờ dùng cho mốc T6/T7 (giờ VN) |
+
+Ví dụ publish đúng 09:05:
+
+```env
+AUTO_PUBLISH_SCHEDULE_DELAY_MINUTES=5
+```
+
+## Kiểm tra
+
+- Log server: `[schedule-auto-publish] Tuần YYYY-MM-DD → YYYY-MM-DD: CN130 ... ca.`
+- Mốc đã xử lý: `systemSettings.autoPublishSchedule`.
+- Nhân viên nhận thông báo **“Lịch tuần … đã được phát hành tự động”** trong app.

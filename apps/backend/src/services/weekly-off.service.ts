@@ -64,6 +64,24 @@ const OPEN_START = OPEN_DOW_MON0 * 1440 + OPEN_MINUTES;
 const OPEN_END = CLOSE_DOW_MON0 * 1440 + CLOSE_MINUTES;
 const DAY_MS = 86_400_000;
 
+/**
+ * Đồng hồ tuần theo giờ VN dùng cho các job nền:
+ * - `dowMon0`: 0 = Thứ 2 … 6 = Chủ nhật
+ * - `minutes`: số phút tính từ 00:00 Thứ 2 (Thứ 7 09:00 = 5*1440 + 540)
+ *
+ * Tách riêng để scheduler auto-publish dùng đúng múi giờ cấu hình
+ * (`WEEKLY_OFF_TZ_OFFSET_HOURS`) thay vì tự tính lặp lại.
+ */
+export function weeklyOffClock(now: Date = new Date()): { dowMon0: number; minutes: number; dateStr: string } {
+  const vn = shiftedNow(now);
+  const dowMon0 = (vn.getUTCDay() + 6) % 7;
+  return {
+    dowMon0,
+    minutes: dowMon0 * 1440 + vn.getUTCHours() * 60 + vn.getUTCMinutes(),
+    dateStr: toDateStr(vn),
+  };
+}
+
 export function getWeeklyOffWindow(now: Date = new Date()): WeeklyOffWindow {
   const vn = shiftedNow(now);
   const dowMon0 = (vn.getUTCDay() + 6) % 7;

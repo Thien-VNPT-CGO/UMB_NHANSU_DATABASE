@@ -49,7 +49,8 @@ import { evRealtimeService } from './services/milkroute/ev-realtime.service.js';
 import { getDriveBackupScheduler } from './services/backup-drive.service.js';
 import { getSheetsBackupScheduler } from './services/sheets-backup.service.js';
 import { verifyViolationToken } from './services/violation.service.js';
-import { isHrFeedEnabled, notifyHrFeed } from './services/support/hr-feed.service.js';
+import { isHrFeedEnabled, notifyHrFeed, notifyHrFeedFromBroadcast } from './services/support/hr-feed.service.js';
+import { autoPublishWeeklySchedulesTick } from './services/auto-publish-schedule.service.js';
 
 const PORT = process.env.PORT || 4005;
 
@@ -363,6 +364,57 @@ server.listen(Number(PORT), '0.0.0.0', async () => {
   };
   weeklyOffTick();
   setInterval(weeklyOffTick, 60_000);
+
+  // AUTO-PUBLISH LỊCH TUẦN: sau khi cổng đăng ký OFF đóng (T7 09:00, mặc định
+  // chờ thêm 10 phút), tự xếp ca trống rồi publish cho 4 chi nhánh cửa hàng.
+  // Mốc từng chi nhánh lưu vào system settings → restart không publish/gửi
+  // thông báo lặp. Chỉ chạy trong khung T7→hết CN; ngoài khung bỏ qua.
+  const autoPublishScheduleTick = () => {
+    autoPublishWeeklySchedulesTick(adapter, {
+      schedulesService: services.schedulesService,
+      autoScheduleService: (services as any).autoScheduleService,
+      notificationsService: services.notificationsService,
+      onPublished: (info) => {
+        const data = {
+          action: 'publish',
+          branchId: info.branchId,
+          week: info.weekMon,
+          count: info.count,
+          employeeCount: info.employeeCount,
+          auto: true,
+        };
+        try {
+          io.emit('data:updated', { entity: 'schedules', data, timestamp: info.at });
+        } catch { /* non-fatal */ }
+        try {
+          notifyHrFeedFromBroadcast('schedules', data);
+        } catch { /* non-fatal */ }
+      },
+    })
+      .then((r) => {
+        if (!r.ran) return;
+        const published = (r.branches || []).filter(b => b.status === 'PUBLISHED');
+        if (published.length > 0) {
+          console.log(
+            `[schedule-auto-publish] Tuần ${r.weekMon} → ${r.weekSun}: ` +
+            published.map(b => `${b.branchId} ${b.count} ca`).join(', ') + '.'
+          );
+        }
+        if (r.errors?.length) {
+          console.warn(
+            '[schedule-auto-publish] Lỗi chi nhánh: ' +
+            r.errors.map(e => `${e.branchId}: ${e.message}`).join(' | ')
+          );
+        }
+      })
+      .catch(err => console.warn('[schedule-auto-publish] tick failed:', err?.message || err));
+  };
+  // Chờ pull Sheets + seed dữ liệu xong mới chạy lần đầu (tránh publish dựa
+  // trên dữ liệu rỗng ngay sau restart).
+  setTimeout(() => {
+    autoPublishScheduleTick();
+    setInterval(autoPublishScheduleTick, 60_000);
+  }, 45_000);
 
   // MilkRoute EV: tự tạo ca vận chuyển cho tuần hiện tại + tuần sau
   // (mặc định 08:00–14:00, T2→CN, gồm cả Thứ 7 & Chủ nhật). Idempotent: ngày đã
