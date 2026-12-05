@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mergePayrollInputRows } from '../src/services/google-sheets-sync.service.js';
+import { MockSheetsAdapter } from '../src/repositories/mock-sheets.adapter.js';
 
 /**
  * Nhập tay theo kỳ: pull từ DULIEU_LUONG_KY KHÔNG được lấy bản Sheet cũ đè
@@ -65,4 +66,24 @@ test('mergePayrollInputRows đọc cột Phụ cấp (tay) ở cuối Sheet', ()
   ]);
   assert.equal(out.length, 1);
   assert.equal(out[0].phu_cap, 750000);
+});
+
+test('ghi chú nhập tay chỉ thuộc đúng tháng, sang tháng mới không bị dính', async () => {
+  const repo = new MockSheetsAdapter();
+  const base = {
+    luong_cb: 0, phu_cap: 0, ot_extra: 0, bonus_extra: 0,
+    ung_luong: 0, tru_kpi: 0, dong_phuc: 0,
+  };
+  await repo.upsertPayrollInput({ ...base, period: '2026-11', employee_id: 'E1', note: 'Ghi chú tháng 11' });
+  await repo.upsertPayrollInput({ ...base, period: '2026-12', employee_id: 'E1', note: 'Ghi chú tháng 12' });
+
+  assert.equal((await repo.getPayrollInputs('2026-11'))[0]?.note, 'Ghi chú tháng 11');
+  assert.equal((await repo.getPayrollInputs('2026-12'))[0]?.note, 'Ghi chú tháng 12');
+  // Tháng chưa nhập gì thì hoàn toàn trống — không kế thừa ghi chú tháng trước.
+  assert.deepEqual(await repo.getPayrollInputs('2027-01'), []);
+
+  // Sửa ghi chú tháng 12 không làm đổi ghi chú tháng 11.
+  await repo.upsertPayrollInput({ ...base, period: '2026-12', employee_id: 'E1', note: 'Đã cập nhật tháng 12' });
+  assert.equal((await repo.getPayrollInputs('2026-11'))[0]?.note, 'Ghi chú tháng 11');
+  assert.equal((await repo.getPayrollInputs('2026-12'))[0]?.note, 'Đã cập nhật tháng 12');
 });

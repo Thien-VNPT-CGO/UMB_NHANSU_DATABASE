@@ -345,6 +345,9 @@ export default function FinanceModule(props: FinanceModuleProps) {
   // Nhập tay: lưu local ngay + debounce PUT 800ms (trước đây mỗi phím gõ là 1 PUT +
   // ghi đè toàn bộ tab Sheets → Google chặn quota → "nhập tay không hoạt động").
   const inputsRef = useRef<any[]>([]);
+  /** Kỳ đã nạp xong bảng nhập tay — dùng để nạp lại khi lần nạp trước bị hoãn
+   *  vì đang lưu dữ liệu của tháng cũ (tránh tháng mới trắng bảng/ghi chú). */
+  const inputsLoadedPeriodRef = useRef<string | null>(null);
   const inputTimersRef = useRef<Map<string, any>>(new Map());
   const inputPendingRef = useRef<Map<string, { employeeId: string; field: string }>>(new Map());
   const inputInflightRef = useRef(0);
@@ -362,6 +365,10 @@ export default function FinanceModule(props: FinanceModuleProps) {
     setFinSheet(null);
     setFormula(null);
     setInputs([]);
+    // Ghi chú nhập tay CHỈ thuộc từng tháng: đổi tháng thì bỏ trạng thái "đã lưu"
+    // của tháng cũ và đánh dấu chưa nạp kỳ mới.
+    setInputsSavedAt(null);
+    inputsLoadedPeriodRef.current = null;
   }, [month]);
 
   const mountedRef = useRef(true);
@@ -398,8 +405,14 @@ export default function FinanceModule(props: FinanceModuleProps) {
       // Lần nữa sau khi await: người dùng có thể vừa bắt đầu gõ hoặc vừa đổi tháng.
       if (monthRef.current !== p) return;
       if (inputPendingRef.current.size > 0 || inputTimersRef.current.size > 0 || inputInflightRef.current > 0) return;
+      inputsLoadedPeriodRef.current = p;
       setInputs((Array.isArray(arr) ? arr : []).map((i: any) => ({ ...i, note: String(i?.note ?? '') })));
-    } catch { if (monthRef.current === p) setInputs([]); } finally { if (monthRef.current === p) setInputsLoading(false); }
+    } catch {
+      if (monthRef.current === p) {
+        inputsLoadedPeriodRef.current = p;
+        setInputs([]);
+      }
+    } finally { if (monthRef.current === p) setInputsLoading(false); }
   }, [api]);
   const loadDriveStatus = useCallback(async () => { const p = monthRef.current; try { const st = await api(`/payroll/drive-sync/status?period=${encodeURIComponent(p)}`); if (monthRef.current === p) { setSyncStatus(st); setDriveConfigured(!!st?.configured); } } catch { if (monthRef.current === p) setDriveConfigured(false); } }, [api]);
   const loadColVis = useCallback(async () => { try { const d: any = await api('/payroll/table-columns'); if (d?.columns) setColVis(d.columns); } catch { /* giữ mặc định hiện tất cả */ } }, [api]);
@@ -413,6 +426,16 @@ export default function FinanceModule(props: FinanceModuleProps) {
       return (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') && !!rootRef.current?.contains(el);
     } catch { return false; }
   }, []);
+
+  // Nạp lại bảng nhập tay khi lần nạp trước bị HOÃN (đang lưu ô của tháng cũ).
+  // Không có bước này, đổi tháng đúng lúc PUT đang chạy sẽ khiến tháng mới trắng
+  // bảng (và mất ghi chú đã có) cho tới lần realtime/F5 kế tiếp.
+  useEffect(() => {
+    if (activeTab !== 'fin-calculate') return;
+    if (pendingCount > 0 || inputsSaving) return;
+    if (inputsLoadedPeriodRef.current === month) return;
+    void loadInputs();
+  }, [activeTab, month, pendingCount, inputsSaving, loadInputs]);
 
   const refreshCurrentTab = useCallback(() => {
     loadWorkflow();
@@ -699,7 +722,9 @@ export default function FinanceModule(props: FinanceModuleProps) {
   }, [allEmployees, month]);
   /** Payload chuẩn backend (employeeId camelCase + note string) từ ô đang sửa. */
   const buildInputPayload = useCallback((employeeId: string, field: string, value: string) => {
-    const existing = (inputsRef.current || []).find((i: any) => i.employee_id === employeeId) || {};
+    // Chỉ lấy dòng của ĐÚNG kỳ đang chọn — không để ghi chú/số của tháng cũ
+    // "dính" sang tháng mới khi bảng vừa đổi kỳ.
+    const existing = (inputsRef.current || []).find((i: any) => i.employee_id === employeeId && String(i.period || '') === month) || {};
     // Lưu ý: period/employeeId phải thắng existing (tránh dính kỳ cũ sau khi đổi tháng).
     const payload: any = { luong_cb: 0, phu_cap: 0, ot_extra: 0, bonus_extra: 0, ung_luong: 0, tru_kpi: 0, dong_phuc: 0, note: '', ...existing, employeeId, employee_id: employeeId, period: month };
     const num = Number(value);
@@ -722,7 +747,7 @@ export default function FinanceModule(props: FinanceModuleProps) {
     if (!p) return;
     inputPendingRef.current.delete(key);
     setPendingCount(inputPendingRef.current.size);
-    const cur = (inputsRef.current || []).find((i: any) => i.employee_id === p.employeeId) || ({} as any);
+    const cur = (inputsRef.current || []).find((i: any) => i.employee_id === p.employeeId && String(i.period || '') === month) || ({} as any);
     inputInflightRef.current += 1;
     try {
       await put(`/payroll/inputs/${encodeURIComponent(month)}`, buildInputPayload(p.employeeId, p.field, String(cur[p.field] ?? '')));
@@ -774,7 +799,7 @@ export default function FinanceModule(props: FinanceModuleProps) {
     for (const key of [...inputPendingRef.current.keys()]) {
       const p = inputPendingRef.current.get(key);
       if (!p) continue;
-      const cur = (inputsRef.current || []).find((i: any) => i.employee_id === p.employeeId) || ({} as any);
+      const cur = (inputsRef.current || []).find((i: any) => i.employee_id === p.employeeId && String(i.period || '') === month) || ({} as any);
       const payload = (() => {
         const existing = cur;
         const body: any = { employeeId: p.employeeId, employee_id: p.employeeId, period: month, luong_cb: 0, phu_cap: 0, ot_extra: 0, bonus_extra: 0, ung_luong: 0, tru_kpi: 0, dong_phuc: 0, note: '', ...existing };
@@ -1899,7 +1924,7 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
         {...(manualFull ? { role: 'dialog', 'aria-modal': true, 'aria-label': 'Nhập liệu tay theo kỳ — toàn màn hình' } : {})}>
         <CardHead title={manualFull ? `Nhập liệu tay — kỳ ${periodLabel(month)}` : 'Nhập liệu tay theo kỳ'} icon={<FileSpreadsheet size={14} color={manualFull ? '#fff' : '#E85D92'} />} sub={manualFull
           ? 'Toàn màn hình · Esc để thoát · Enter / ↑ ↓ chuyển dòng cùng cột · Ctrl+Enter lưu tất cả'
-          : 'Nhóm theo chi nhánh — tự động lưu 0,8s sau khi ngừng gõ · Phụ cấp: nhập > 0 ghi đè cấu hình, trống/0 lấy cấu hình'}
+          : 'Nhóm theo chi nhánh — tự động lưu 0,8s sau khi ngừng gõ · Phụ cấp: nhập > 0 ghi đè cấu hình, trống/0 lấy cấu hình · Ghi chú chỉ lưu theo kỳ đang chọn'}
           >
           <button type="button" className={manualFull ? 'fin-btn fin-btn-ghost fin-btn-sm' : 'fin-btn fin-btn-primary fin-btn-sm'}
             onClick={() => setManualFull(v => !v)}
@@ -1930,7 +1955,7 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
         <div className="fin-table-wrap fin-manual-scroll" style={manualFull ? undefined : { maxHeight: '62vh' }}>
           <table className="fin-table fin-manual-table" style={{ minWidth: manualFull ? 1240 : 1180 }}>
             <thead>
-              <tr>{show('stt') && <th className="ctr">STT</th>}{show('code') && <th>Mã NV</th>}{show('name') && <th>Họ tên</th>}{show('branch') && <th>Chi nhánh</th>}{show('luong_cb') && <th className="num">LCB</th>}{show('phu_cap') && <th className="num" title="Nhập tay > 0 sẽ ghi đè phụ cấp cấu hình; để trống/0 thì lấy cấu hình">Phụ cấp</th>}{show('ot_extra') && <th className="num">OT thêm</th>}{show('bonus_extra') && <th className="num">Bonus</th>}{show('ung_luong') && <th className="num">Ứng lương</th>}{show('tru_kpi') && <th className="num">Trừ KPI</th>}{show('dong_phuc') && <th className="num">Trừ ĐP</th>}{show('note') && <th style={{ minWidth: 280 }}>Ghi chú (nhiều dòng)</th>}</tr>
+              <tr>{show('stt') && <th className="ctr">STT</th>}{show('code') && <th>Mã NV</th>}{show('name') && <th>Họ tên</th>}{show('branch') && <th>Chi nhánh</th>}{show('luong_cb') && <th className="num">LCB</th>}{show('phu_cap') && <th className="num" title="Nhập tay > 0 sẽ ghi đè phụ cấp cấu hình; để trống/0 thì lấy cấu hình">Phụ cấp</th>}{show('ot_extra') && <th className="num">OT thêm</th>}{show('bonus_extra') && <th className="num">Bonus</th>}{show('ung_luong') && <th className="num">Ứng lương</th>}{show('tru_kpi') && <th className="num">Trừ KPI</th>}{show('dong_phuc') && <th className="num">Trừ ĐP</th>}{show('note') && <th style={{ minWidth: 280 }} title={`Ghi chú này chỉ thuộc kỳ ${periodLabel(month)} — sang tháng mới sẽ trống để nhập ghi chú mới`}>Ghi chú — chỉ lưu tháng này</th>}</tr>
             </thead>
             <tbody>
               {groups.map(g => {
@@ -1988,7 +2013,7 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
                         {show('tru_kpi') && <td className="num">{cell('tru_kpi')}</td>}
                         {show('dong_phuc') && <td className="num">{cell('dong_phuc')}</td>}
                         {show('note') && <td>
-                          <textarea className="fin-input fin-manual-note" rows={2} value={inp.note ?? ''} onChange={v => upsertInput(emp.employee_id, 'note', v.target.value)} placeholder="Ghi chú… (nhiều dòng)" aria-label="Ghi chú" />
+                          <textarea className="fin-input fin-manual-note" rows={2} value={inp.note ?? ''} onChange={v => upsertInput(emp.employee_id, 'note', v.target.value)} placeholder={`Ghi chú tháng ${periodLabel(month)}… (nhiều dòng)`} aria-label="Ghi chú" />
                         </td>}
                       </tr>
                     );
