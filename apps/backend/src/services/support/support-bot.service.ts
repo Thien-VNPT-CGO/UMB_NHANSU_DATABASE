@@ -109,6 +109,7 @@ import {
   buildOpsSystemPrompt,
   createOpsExecutor,
   formatDateVn,
+  getOpsToolsForRole,
   isOpsAssistantRole,
   looksLikeBugReport,
   looksLikeOpsRequest,
@@ -149,6 +150,46 @@ interface SupportBotDeps {
       approverRole?: string,
     ) => Promise<any>;
     enrichAdjustmentsWithShift?: (list: any[]) => Promise<any[]>;
+    /** Trợ lý nghiệp vụ: bảng chấm công theo ngày + điểm danh 1 nhân viên. */
+    listShiftCompletionBoard?: (
+      date: string,
+      opts?: { employeeId?: string; branchScope?: string },
+    ) => Promise<{ date?: string; rows?: any[]; totals?: any }>;
+    getEmployeeAttendance?: (employeeId: string, date: string) => Promise<any>;
+  };
+  /** Trợ lý nghiệp vụ: lịch làm việc + nghỉ phép (HR/Admin/Giám đốc). */
+  schedulesService?: {
+    getShiftsForWeek?: (branchId: string, weekStartDate: string) => Promise<any[]>;
+    getEmployeeShifts?: (employeeId: string, fromDate: string, toDate: string) => Promise<any[]>;
+    listLeaves?: (branchId?: string, employeeId?: string) => Promise<any[]>;
+  };
+  /** Trợ lý nghiệp vụ: lương/phiếu lương/bảng công (Kế toán/Admin/Giám đốc). */
+  payrollService?: {
+    listRuns?: () => Promise<any[]>;
+    getWorkflowStatus?: (period: string) => Promise<any>;
+    getPeriodSlips?: (period: string) => Promise<any>;
+    getEmployeePayslips?: (employeeId: string) => Promise<any[]>;
+    getEmployeeAccounting?: (period: string, employeeId: string) => Promise<any>;
+    getFinanceTimesheet?: (period: string, branchScope?: string) => Promise<any>;
+  };
+  /** Trợ lý nghiệp vụ: cấu hình lương theo nhân viên. */
+  salaryConfigService?: {
+    getAll?: () => Promise<Record<string, any>>;
+    getForEmployee?: (employeeId: string) => Promise<any>;
+  };
+  /** Trợ lý nghiệp vụ: vi phạm & quy chế (chỉ đọc). */
+  violation?: {
+    listTickets?: (filter: {
+      status?: string;
+      period?: string;
+      branch_id?: string;
+      employee_id?: string;
+    }) => Promise<any[]>;
+    listRegulations?: () => Promise<any[]>;
+  };
+  /** Trợ lý nghiệp vụ: quy định/nội quy công ty (chỉ đọc). */
+  policy?: {
+    list?: () => Promise<any[]>;
   };
 }
 
@@ -453,6 +494,11 @@ export class SupportBotService {
   private getIo?: () => any;
   private attachmentDir: string;
   private attendanceService?: SupportBotDeps['attendanceService'];
+  private schedulesService?: SupportBotDeps['schedulesService'];
+  private payrollService?: SupportBotDeps['payrollService'];
+  private salaryConfigService?: SupportBotDeps['salaryConfigService'];
+  private violation?: SupportBotDeps['violation'];
+  private policy?: SupportBotDeps['policy'];
   private employeesCache: { at: number; rows: any[] } | null = null;
   private telegramMeCache: { at: number; result: { ok: boolean; result?: any; description?: string } } | null = null;
   private chatQueues = new Map<string, Promise<void>>();
@@ -465,6 +511,11 @@ export class SupportBotService {
     this.employeesService = deps.employeesService;
     this.getIo = deps.getIo;
     this.attendanceService = deps.attendanceService;
+    this.schedulesService = deps.schedulesService;
+    this.payrollService = deps.payrollService;
+    this.salaryConfigService = deps.salaryConfigService;
+    this.violation = deps.violation;
+    this.policy = deps.policy;
     this.attachmentDir = deps.attachmentDir
       || String(process.env.SUPPORT_ATTACHMENT_DIR || '').trim()
       || path.resolve(process.cwd(), 'data', 'support-attachments');
@@ -967,7 +1018,6 @@ export class SupportBotService {
 
     const listCandidates = this.employeesService.listCandidates;
     const scheduleInterview = this.employeesService.scheduleInterview;
-    if (!listCandidates || !scheduleInterview) return false;
 
     if (!isAiConfigured()) {
       await sendMessage(chatId, [
@@ -980,12 +1030,75 @@ export class SupportBotService {
 
     const todayVn = todayVnDate();
     const requesterName = String(session.data.sender_name || identity.full_name || roleLabel(identity.role));
+    const empSvc: any = this.employeesService;
+    const attendanceSvc: any = this.attendanceService;
+    const schedulesSvc: any = this.schedulesService;
+    const payrollSvc: any = this.payrollService;
+    const salaryConfigSvc: any = this.salaryConfigService;
+    const violationSvc: any = this.violation;
+    const policySvc: any = this.policy;
     const executor = createOpsExecutor({
       employeesService: {
-        listCandidates: () => listCandidates.call(this.employeesService),
+        listCandidates: () => (listCandidates
+          ? listCandidates.call(this.employeesService)
+          : Promise.reject(new Error('Tra cứu ứng viên chưa được cấu hình.'))),
         scheduleInterview: (submissionId, interviewDate, timeSlot, interviewerId) =>
-          scheduleInterview.call(this.employeesService, submissionId, interviewDate, timeSlot, interviewerId),
+          (scheduleInterview
+            ? scheduleInterview.call(this.employeesService, submissionId, interviewDate, timeSlot, interviewerId)
+            : Promise.reject(new Error('Đặt lịch phỏng vấn chưa được cấu hình.'))),
+        listEmployees: () => empSvc.listEmployees('*'),
+        getEmployee: (id: string) => empSvc.getEmployee(id),
       },
+      attendanceService: attendanceSvc
+        ? {
+          listShiftCompletionBoard: (date: string, opts?: any) =>
+            attendanceSvc.listShiftCompletionBoard(date, opts),
+          listAdjustments: (branchId?: string, employeeId?: string) =>
+            attendanceSvc.listAdjustments(branchId, employeeId),
+          enrichAdjustmentsWithShift: (list: any[]) => attendanceSvc.enrichAdjustmentsWithShift(list),
+          getEmployeeAttendance: (employeeId: string, date: string) =>
+            attendanceSvc.getEmployeeAttendance(employeeId, date),
+        }
+        : undefined,
+      schedulesService: schedulesSvc
+        ? {
+          getShiftsForWeek: (branchId: string, weekStartDate: string) =>
+            schedulesSvc.getShiftsForWeek(branchId, weekStartDate),
+          getEmployeeShifts: (employeeId: string, fromDate: string, toDate: string) =>
+            schedulesSvc.getEmployeeShifts(employeeId, fromDate, toDate),
+          listLeaves: (branchId?: string, employeeId?: string) =>
+            schedulesSvc.listLeaves(branchId, employeeId),
+        }
+        : undefined,
+      payrollService: payrollSvc
+        ? {
+          listRuns: () => payrollSvc.listRuns(),
+          getWorkflowStatus: (period: string) => payrollSvc.getWorkflowStatus(period),
+          getPeriodSlips: (period: string) => payrollSvc.getPeriodSlips(period),
+          getEmployeePayslips: (employeeId: string) => payrollSvc.getEmployeePayslips(employeeId),
+          getEmployeeAccounting: (period: string, employeeId: string) =>
+            payrollSvc.getEmployeeAccounting(period, employeeId),
+          getFinanceTimesheet: (period: string, branchScope?: string) =>
+            payrollSvc.getFinanceTimesheet(period, branchScope || '*'),
+        }
+        : undefined,
+      salaryConfigService: salaryConfigSvc
+        ? {
+          getAll: () => salaryConfigSvc.getAll(),
+          getForEmployee: (employeeId: string) => salaryConfigSvc.getForEmployee(employeeId),
+        }
+        : undefined,
+      violation: violationSvc
+        ? {
+          listTickets: (filter: any) => violationSvc.listTickets(filter),
+          listRegulations: () => violationSvc.listRegulations(),
+        }
+        : undefined,
+      policy: policySvc
+        ? {
+          list: () => policySvc.list(),
+        }
+        : undefined,
       context: {
         role: identity.role,
         requesterName,
@@ -1037,6 +1150,7 @@ export class SupportBotService {
         history,
         userText,
         runTool: executor,
+        tools: getOpsToolsForRole(identity.role),
       });
     } catch (err: any) {
       recordSupportError({ source: 'support.ops-assistant', message: err?.message || err });
@@ -1100,7 +1214,7 @@ export class SupportBotService {
     }).catch(() => undefined);
 
     await sendMessage(chatId, [
-      uiHeader('🤖 <b>TRỢ LÝ VẬN HÀNH</b>', 'Tra cứu tuyển dụng · Đặt lịch phỏng vấn'),
+      uiHeader('🤖 <b>TRỢ LÝ NGHIỆP VỤ</b>', 'Tra cứu theo đúng quyền chức vụ'),
       '',
       escapeHtml(result.reply),
       result.actions.length ? '' : null,
@@ -1273,26 +1387,30 @@ export class SupportBotService {
         const question = text.replace(/^\/\S+\s*/, '').trim();
         if (!question) {
           await sendMessage(chatId, [
-            uiHeader('🤖 <b>HỎI TRỢ LÝ VẬN HÀNH</b>', 'Ví dụ cách dùng'),
+            uiHeader('🤖 <b>HỎI TRỢ LÝ NGHIỆP VỤ</b>', 'Ví dụ cách dùng'),
             '',
             uiBullets([
-              '/hoi bao nhiêu ứng viên đăng ký hôm nay?',
-              '/hoi đặt lịch PV cho UV A ngày 10/12/2026 lúc 14h00',
-              '/hoi lịch phỏng vấn ngày 10/12',
+              'Tuyển dụng: /hoi bao nhiêu ứng viên đăng ký hôm nay?',
+              'Tuyển dụng: /hoi đặt lịch PV cho UV A ngày 10/12/2026 lúc 14h00',
+              'Nhân sự: /hoi danh sách nhân viên thử việc chi nhánh CN130',
+              'Chấm công: /hoi hôm nay ai đi trễ?',
+              'Lịch: /hoi lịch làm việc tuần này chi nhánh CN130',
+              'Lương: /hoi tổng lương tháng 11 đã tính chưa?',
+              'Vi phạm: /hoi phiếu vi phạm tháng 11',
             ]),
             '',
             uiTip('Có thể dùng /yeucau hoặc /xuly thay cho /hoi.'),
             '',
-            uiTip('Chỉ Admin · HR · Giám đốc đã xác minh PIN mới dùng được.'),
+            uiTip('Chỉ Admin · HR · Kế toán · Giám đốc đã xác minh PIN mới dùng được; mỗi chức vụ chỉ xem đúng phân hệ của mình.'),
           ].join('\n'));
           return;
         }
         const handled = await this.handleOpsAssistant(session, chatId, question, message, true);
         if (!handled) {
           await sendMessage(chatId, [
-            uiHeader('🔒 <b>CẦN XÁC MINH NỘI BỘ</b>', 'Trợ lý vận hành dành cho Admin · HR · Giám đốc'),
+            uiHeader('🔒 <b>CẦN XÁC MINH NỘI BỘ</b>', 'Trợ lý nghiệp vụ dành cho Admin · HR · Kế toán · Giám đốc'),
             '',
-            'Bấm nút bên dưới để xác minh chức vụ và mã PIN trước khi hỏi dữ liệu tuyển dụng.',
+            'Bấm nút bên dưới để xác minh chức vụ và mã PIN trước khi hỏi dữ liệu nghiệp vụ.',
           ].join('\n'), {
             replyMarkup: { inline_keyboard: [[uiButton('🛡 Xác minh nội bộ', 'id:privileged')]] },
           });

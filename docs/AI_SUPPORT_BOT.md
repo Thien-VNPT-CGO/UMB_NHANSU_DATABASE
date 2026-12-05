@@ -152,14 +152,31 @@ Sau khi xác minh PIN, gõ trực tiếp bằng tiếng Việt (hoặc dùng `/h
 
 | Mục đích | Ví dụ cú pháp |
 | --- | --- |
-| Đếm / lọc ứng viên | `Bao nhiêu ứng viên đăng ký hôm nay có điểm 10/14?` |
-| Xem chi tiết ứng viên | `Xem chi tiết UV Nguyễn Văn A` |
-| Xem lịch phỏng vấn | `Lịch phỏng vấn ngày 10/12` |
-| Đặt lịch phỏng vấn | `Đặt lịch PV cho UV A ngày 10/12/2026 lúc 14h00` |
+| Tuyển dụng: đếm / lọc ứng viên | `Bao nhiêu ứng viên đăng ký hôm nay có điểm 10/14?` |
+| Tuyển dụng: xem chi tiết / lịch PV | `Xem chi tiết UV Nguyễn Văn A`, `Lịch phỏng vấn ngày 10/12` |
+| Tuyển dụng: đặt lịch phỏng vấn | `Đặt lịch PV cho UV A ngày 10/12/2026 lúc 14h00` |
+| Hồ sơ nhân sự | `Danh sách nhân viên thử việc chi nhánh CN130`, `Chi tiết NV UBM_NV000123` |
+| Chấm công | `Hôm nay ai đi trễ?`, `Phiếu bù công tháng 12`, `Bảng công ngày 4/12` |
+| Lịch làm việc / nghỉ phép | `Lịch làm việc tuần này chi nhánh CN130`, `Phiếu nghỉ chờ duyệt` |
+| Lương / kế toán | `Tổng lương tháng 11 đã tính chưa?`, `Phiếu lương tháng 11 chi nhánh CN130` |
+| Vi phạm / quy định | `Phiếu vi phạm tháng 11`, `Mức phạt đi trễ quy định thế nào?` |
+| Tổng quan điều hành | `Tình hình nhân sự và lương tháng này?` |
+| Trạng thái hệ thống | `Phiên bản hệ thống và model AI đang dùng?` |
 | Báo lỗi phần mềm | `/baoloi` rồi mô tả lỗi + gửi ảnh |
 | Xem lịch sử yêu cầu | `/lichsu` |
 
-Muốn bổ sung một loại xử lý tự động mới (ví dụ duyệt phiếu, đổi ca, gửi thông báo), cần thêm **tool** tương ứng trong `services/support/ops-assistant.ts` (`OPS_TOOLS` + executor) rồi khai báo quyền ở `OPS_READ_ROLES` / `OPS_WRITE_ROLES`. Người dùng chỉ cần gõ yêu cầu tự nhiên; model sẽ tự chọn tool.
+**Phân quyền theo chức vụ** (ma trận `OPS_DOMAIN_ROLES` trong `ops-assistant.ts`, kiểm tra ở executor — không tin lời model):
+
+| Chức vụ | Phân hệ được hỏi |
+| --- | --- |
+| **Admin** | Toàn bộ: tuyển dụng, hồ sơ, chấm công, lịch, lương/kế toán, vi phạm, quy định, tổng quan, trạng thái hệ thống |
+| **HR** | Tuyển dụng, hồ sơ nhân sự, chấm công, lịch làm việc/nghỉ phép, vi phạm, quy định công ty |
+| **Kế toán** | Lương, phiếu lương, bảng công kế toán, cấu hình lương, quy định công ty |
+| **Giám đốc** | HR + Kế toán + tổng quan điều hành (trừ trạng thái hệ thống) |
+
+- Tool gửi cho model được **lọc theo chức vụ** (`getOpsToolsForRole`); nếu model tự gọi tool ngoài quyền, executor vẫn chặn và trả lỗi “không có quyền tra cứu”.
+- Thay đổi dữ liệu (đặt lịch, duyệt phiếu) chỉ Admin/HR; Kế toán và Giám đốc chỉ đọc.
+- Muốn bổ sung phân hệ/công cụ mới: thêm tool vào `OPS_TOOLS`, khai báo domain trong `OPS_TOOL_DOMAINS`, rồi gán chức vụ trong `OPS_DOMAIN_ROLES`. Người dùng chỉ cần gõ yêu cầu tự nhiên; model sẽ tự chọn tool.
 
 
 #### Duyệt phiếu bù công ngay trong nhóm
@@ -177,20 +194,30 @@ Muốn bổ sung một loại xử lý tự động mới (ví dụ duyệt phi�
 - Bot gửi một thẻ tóm tắt kỳ lương (số phiếu, số phiếu tự ký, tổng thực lãnh) vào nhóm Nội bộ. Nhiều lần ký/phát hành liên tiếp được gộp trong 4 giây để không spam.
 - Cấu hình chữ ký mẫu tại **Cổng Kế toán → Chữ ký mẫu** (mục Giám đốc). Nếu chưa có ảnh mẫu, hệ thống vẫn gắn chữ ký tên để không chặn luồng phát hành.
 
-#### Trợ lý vận hành: hỏi đáp & đặt lịch phỏng vấn
+#### Trợ lý nghiệp vụ: hỏi đáp toàn hệ thống theo quyền
 
-Sau khi xác minh PIN, **Admin / HR / Giám đốc** có thể hỏi hoặc ra lệnh cho trợ lý AI ngay trong nhóm Nội bộ bằng ngôn ngữ tự nhiên:
+Sau khi xác minh PIN, **Admin / HR / Kế toán / Giám đốc** có thể hỏi trợ lý AI ngay trong nhóm Nội bộ bằng ngôn ngữ tự nhiên. Mỗi chức vụ chỉ nhận đúng phân hệ của mình (xem bảng phân quyền phía trên):
 
-- **Hỏi dữ liệu tuyển dụng** — bot dùng tool calling để tra cứu thật, không bịa số:
-  - *“Bao nhiêu ứng viên mới đăng ký ngày 4/12 có điểm 10/14?”*
-  - *“Liệt kê ứng viên đăng ký hôm nay”*, *“Lịch phỏng vấn ngày 10/12”*, *“Xem chi tiết UV Nguyễn Văn A”*.
-  - Câu trả lời gồm tổng số, họ tên, điểm AI `x/14`, ngày đăng ký, chi nhánh/vị trí, trạng thái và lịch PV.
-- **Đặt lịch phỏng vấn** — chỉ **HR / Admin** được phép ghi:
-  - *“Đặt lịch PV cho UV Nguyễn Văn A ngày 10/12/2026 lúc 14h00”*.
-  - Bot kiểm tra khung 30 phút, giờ hành chính `08:00–16:30`, trùng lịch, ứng viên bị loại/đã phỏng vấn; đặt thành công thì báo lại trong nhóm, phát realtime và gửi thông báo sang kênh vận hành HR.
-- **Kế toán / Giám đốc** chỉ được tra cứu, không được đặt lịch (executor chặn theo chức vụ đã xác minh, không tin lời model).
-- Tin nhắn báo lỗi phần mềm vẫn đi luồng ticket như cũ. Dùng `/baoloi` để chuyển hẳn sang báo lỗi, `/hoi <câu hỏi>` để buộc hỏi trợ lý vận hành.
-- Bot chỉ nhận câu hỏi tuyển dụng khi tin nhắn được reply/@mention hoặc có từ khóa liên quan (ứng viên, phỏng vấn, đặt lịch, điểm AI…), tránh chen ngang hội thoại thường.
+- **Admin** hỏi được mọi nghiệp vụ: tuyển dụng, hồ sơ, chấm công, lịch/nghỉ phép, lương, vi phạm, quy định, tổng quan và trạng thái hệ thống.
+- **HR** hỏi nghiệp vụ nhân sự: ứng viên/phỏng vấn, hồ sơ nhân viên, bảng công/điều chỉnh công, lịch làm việc/nghỉ phép, vi phạm/quy chế, quy định công ty.
+- **Kế toán** hỏi nghiệp vụ kế toán: đợt lương, quy trình kỳ lương, phiếu lương, bảng công kế toán, cấu hình lương, quy định công ty.
+- **Giám đốc** hỏi được HR + Kế toán + tổng quan điều hành.
+
+Ví dụ:
+
+- *“Bao nhiêu ứng viên mới đăng ký ngày 4/12 có điểm 10/14?”* — Tuyển dụng.
+- *“Danh sách nhân viên thử việc chi nhánh CN130”* — Hồ sơ nhân sự.
+- *“Hôm nay ai đi trễ?”*, *“Phiếu bù công tháng 12 còn chờ duyệt”* — Chấm công.
+- *“Lịch làm việc tuần này chi nhánh CN130”*, *“Phiếu nghỉ chờ duyệt”* — Lịch/nghỉ phép.
+- *“Tổng lương tháng 11 đã tính chưa?”*, *“Phiếu lương tháng 11 chi nhánh CN130”* — Lương/kế toán.
+- *“Phiếu vi phạm tháng 11”*, *“Mức phạt đi trễ quy định thế nào?”* — Vi phạm/quy định.
+
+Quy tắc:
+
+- Bot dùng **tool calling** tra cứu dữ liệu thật, không bịa số. Tool gửi cho model được lọc theo chức vụ; executor kiểm tra lại quyền nên model không thể vượt phạm vi.
+- **Đặt lịch phỏng vấn** chỉ **HR / Admin** được ghi; Kế toán và Giám đốc chỉ đọc. Khi thiếu quyền, bot hướng dẫn nhờ đúng bộ phận.
+- Tin nhắn báo lỗi phần mềm vẫn đi luồng ticket như cũ. Dùng `/baoloi` để chuyển hẳn sang báo lỗi, `/hoi <câu hỏi>` để buộc hỏi trợ lý.
+- Bot chỉ nhận câu hỏi nghiệp vụ khi tin nhắn được reply/@mention hoặc có từ khóa liên quan (ứng viên, nhân viên, chấm công, lịch, lương, vi phạm…), tránh chen ngang hội thoại thường.
 - Cần cấu hình `OPENAI_API_KEY` + model hỗ trợ function calling (mặc định `gpt-4o`). Nếu proxy không hỗ trợ tools, bot vẫn trả lời nhưng không truy cập được dữ liệu.
 
 **Kiểm tra nhanh sau khi deploy:**

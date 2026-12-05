@@ -3,10 +3,16 @@ import assert from 'node:assert/strict';
 import {
   buildOpsSystemPrompt,
   candidateAiScore,
+  canAccessOpsDomain,
   createOpsExecutor,
   foldText,
   formatDateVn,
+  getOpsToolNamesForRole,
+  getOpsToolsForRole,
   looksLikeOpsRequest,
+  mondayOfDate,
+  opsDomainsForRole,
+  parsePayrollPeriod,
   parseTimeSlot,
   parseVnDate,
   runOpsAgent,
@@ -360,4 +366,237 @@ test('tryOfflineOpsReply: không đoán bừa câu phức tạp hoặc đặt l�
     todayVn: TODAY,
     runTool,
   }), null);
+});
+
+// ---------------------------------------------------------------------------
+// Phân quyền theo chức vụ + công cụ nghiệp vụ mới
+// ---------------------------------------------------------------------------
+
+function fakePayroll(overrides: any = {}) {
+  return {
+    listRuns: async () => ([
+      {
+        run_id: 'RUN1',
+        period: '2026-11',
+        status: 'DRAFT',
+        total_employees: 2,
+        total_hours: 100,
+        total_amount: 1_000_000,
+        created_at: '2026-12-01T02:00:00.000Z',
+      },
+    ]),
+    getWorkflowStatus: async (period: string) => ({
+      runId: 'RUN1',
+      period,
+      steps: [
+        { id: 'calc', title: 'Tính lương', done: true, open: false, locked: false },
+        { id: 'sign', title: 'Ký duyệt', done: false, open: true, locked: false },
+      ],
+      batches: [],
+      requiredBatches: [],
+      missingBatches: [],
+      periodMeta: { monthLocked: false, complainedCount: 0 },
+    }),
+    getPeriodSlips: async () => ({
+      run: { status: 'DRAFT' },
+      slips: [
+        {
+          item_id: 'S1',
+          employee_id: 'E1',
+          employee_code: 'UBM_NV1',
+          full_name: 'Nguyễn Văn A',
+          period: '2026-11',
+          total_shifts: 10,
+          standard_hours: 80,
+          standard_pay: 800_000,
+          net_pay: 900_000,
+          status: 'DRAFT',
+        },
+      ],
+    }),
+    getEmployeePayslips: async () => ([]),
+    getEmployeeAccounting: async () => (null),
+    getFinanceTimesheet: async (period: string) => ({
+      period,
+      rows: [],
+      officialCount: 0,
+      probationCount: 0,
+      totalHours: 0,
+      totalSalary: 0,
+    }),
+    ...overrides,
+  };
+}
+
+function opsExecutor(role: string) {
+  return createOpsExecutor({
+    employeesService: fakeService() as any,
+    payrollService: fakePayroll() as any,
+    context: {
+      role,
+      requesterName: 'Người dùng',
+      telegramUserId: '123456',
+      todayVn: TODAY,
+    },
+  });
+}
+
+test('parsePayrollPeriod: hiểu kỳ lương kiểu Việt Nam', () => {
+  assert.equal(parsePayrollPeriod('2026-11', TODAY), '2026-11');
+  assert.equal(parsePayrollPeriod('11/2026', TODAY), '2026-11');
+  assert.equal(parsePayrollPeriod('tháng 11', TODAY), '2026-11');
+  assert.equal(parsePayrollPeriod('tháng 11/2025', TODAY), '2025-11');
+  assert.equal(parsePayrollPeriod('11', TODAY), '2026-11');
+  assert.equal(parsePayrollPeriod('13', TODAY), null);
+  assert.equal(parsePayrollPeriod('', TODAY), null);
+});
+
+test('mondayOfDate: tuần bắt đầu Thứ Hai', () => {
+  assert.equal(mondayOfDate('2026-12-04'), '2026-11-30');
+  assert.equal(mondayOfDate('2026-11-30'), '2026-11-30');
+  assert.equal(mondayOfDate('2026-12-06'), '2026-11-30');
+});
+
+test('phân quyền: ADMIN toàn quyền, HR thiếu kế toán, Kế toán thiếu nhân sự', () => {
+  const admin = getOpsToolNamesForRole('ADMIN');
+  assert.ok(admin.includes('search_candidates'));
+  assert.ok(admin.includes('search_employees'));
+  assert.ok(admin.includes('list_payroll_runs'));
+  assert.ok(admin.includes('list_violations'));
+  assert.ok(admin.includes('get_business_overview'));
+  assert.ok(admin.includes('get_system_status'));
+
+  const hr = getOpsToolNamesForRole('HR');
+  assert.ok(hr.includes('search_candidates'));
+  assert.ok(hr.includes('search_employees'));
+  assert.ok(hr.includes('get_attendance_board'));
+  assert.ok(hr.includes('list_schedules'));
+  assert.ok(hr.includes('list_violations'));
+  assert.ok(hr.includes('list_company_policies'));
+  assert.equal(hr.includes('list_payroll_runs'), false);
+  assert.equal(hr.includes('get_system_status'), false);
+
+  const finance = getOpsToolNamesForRole('FINANCE');
+  assert.ok(finance.includes('list_payroll_runs'));
+  assert.ok(finance.includes('get_employee_payroll'));
+  assert.ok(finance.includes('get_salary_config'));
+  assert.ok(finance.includes('list_company_policies'));
+  assert.equal(finance.includes('search_candidates'), false);
+  assert.equal(finance.includes('search_employees'), false);
+  assert.equal(finance.includes('list_violations'), false);
+  assert.equal(finance.includes('get_business_overview'), false);
+
+  const director = getOpsToolNamesForRole('DIRECTOR');
+  assert.ok(director.includes('search_employees'));
+  assert.ok(director.includes('list_payroll_runs'));
+  assert.ok(director.includes('get_business_overview'));
+  assert.equal(director.includes('get_system_status'), false);
+});
+
+test('phân quyền: công cụ trả về đúng định nghĩa function', () => {
+  const tools = getOpsToolsForRole('FINANCE');
+  assert.ok(tools.length > 0);
+  for (const tool of tools) {
+    assert.equal(tool.type, 'function');
+    assert.ok(tool.function.name);
+    assert.ok(tool.function.description);
+  }
+});
+
+test('canAccessOpsDomain/opsDomainsForRole: đúng ma trận', () => {
+  assert.equal(canAccessOpsDomain('HR', 'PAYROLL'), false);
+  assert.equal(canAccessOpsDomain('FINANCE', 'PAYROLL'), true);
+  assert.equal(canAccessOpsDomain('FINANCE', 'EMPLOYEE'), false);
+  assert.equal(canAccessOpsDomain('DIRECTOR', 'PAYROLL'), true);
+  assert.equal(canAccessOpsDomain('DIRECTOR', 'EMPLOYEE'), true);
+  assert.equal(canAccessOpsDomain('ADMIN', 'SYSTEM'), true);
+
+  assert.deepEqual(opsDomainsForRole('FINANCE').sort(), ['PAYROLL', 'POLICY'].sort());
+  assert.equal(opsDomainsForRole('UNKNOWN').length, 0);
+});
+
+test('executor: Kế toán chạy được công cụ lương nhưng bị chặn phân hệ khác', async () => {
+  const run = opsExecutor('FINANCE');
+  const runs: any = await run('list_payroll_runs', { period: '2026-11' });
+  assert.equal(runs.count, 1);
+  assert.equal(runs.runs[0].run_id, 'RUN1');
+  assert.equal(runs.runs[0].total_amount_text, '1.000.000 đ');
+
+  const slips: any = await run('list_payslips', { period: '11/2026' });
+  assert.equal(slips.slip_count, 1);
+  assert.equal(slips.total_net_text, '900.000 đ');
+
+  const status: any = await run('get_payroll_status', { period: 'tháng 11' });
+  assert.equal(status.period, '2026-11');
+  assert.equal(status.steps.length, 2);
+
+  await assert.rejects(() => run('search_employees', {}), /không có quyền tra cứu/);
+  await assert.rejects(() => run('list_violations', {}), /không có quyền tra cứu/);
+  await assert.rejects(() => run('search_candidates', {}), /không có quyền tra cứu/);
+});
+
+test('executor: HR không xem được lương, Giám đốc xem được cả HR + kế toán', async () => {
+  const hr = opsExecutor('HR');
+  await assert.rejects(() => hr('list_payroll_runs', {}), /không có quyền tra cứu/);
+  const hrTools: any = await hr('list_violation_regulations', {}).catch(() => null);
+  // Thiếu deps vi phạm -> báo chưa cấu hình chứ không phải lỗi quyền.
+  assert.equal(hrTools, null);
+
+  const director = opsExecutor('DIRECTOR');
+  const runs: any = await director('list_payroll_runs', {});
+  assert.equal(runs.count, 1);
+});
+
+test('buildOpsSystemPrompt: phạm vi phân hệ theo chức vụ', () => {
+  const finance = buildOpsSystemPrompt({ role: 'FINANCE', requesterName: 'KT', telegramUserId: '3', todayVn: TODAY });
+  assert.match(finance, /Lương, phiếu lương/);
+  assert.doesNotMatch(finance, /- Tuyển dụng \(ứng viên, phỏng vấn\)/);
+
+  const hr = buildOpsSystemPrompt({ role: 'HR', requesterName: 'HR', telegramUserId: '4', todayVn: TODAY });
+  assert.match(hr, /- Tuyển dụng \(ứng viên, phỏng vấn\)/);
+  assert.doesNotMatch(hr, /- Lương, phiếu lương & bảng công kế toán/);
+
+  const director = buildOpsSystemPrompt({ role: 'DIRECTOR', requesterName: 'GD', telegramUserId: '5', todayVn: TODAY });
+  assert.match(director, /- Tuyển dụng \(ứng viên, phỏng vấn\)/);
+  assert.match(director, /- Lương, phiếu lương & bảng công kế toán/);
+  assert.match(director, /Tổng quan điều hành/);
+});
+
+test('runOpsAgent: chỉ gửi công cụ đúng quyền cho model', async () => {
+  const seen: any[] = [];
+  let call = 0;
+  const fakeChat = async (body: any) => {
+    seen.push(body);
+    call += 1;
+    if (call === 1) {
+      return {
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{
+              id: 'call_1',
+              type: 'function',
+              function: { name: 'list_payroll_runs', arguments: '{}' },
+            }],
+          },
+        }],
+      };
+    }
+    return { choices: [{ message: { role: 'assistant', content: 'Có 1 đợt lương.' } }] };
+  };
+
+  const result = await runOpsAgent({
+    systemPrompt: 'test',
+    history: [],
+    userText: 'Có mấy đợt lương?',
+    runTool: opsExecutor('FINANCE'),
+    tools: getOpsToolsForRole('FINANCE'),
+    chat: fakeChat,
+  });
+  assert.deepEqual(result.toolsUsed, ['list_payroll_runs']);
+  const sentNames = seen[0].tools.map((tool: any) => tool.function.name);
+  assert.ok(sentNames.includes('list_payroll_runs'));
+  assert.equal(sentNames.includes('search_candidates'), false);
+  assert.equal(sentNames.includes('get_system_status'), false);
 });

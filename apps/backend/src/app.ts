@@ -519,6 +519,17 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     employeesService,
     // Duyệt phiếu điều chỉnh công trực tiếp trong nhóm Nội bộ bằng PIN.
     attendanceService,
+    // Trợ lý nghiệp vụ: lịch làm việc, lương/kế toán, vi phạm, quy định.
+    schedulesService,
+    payrollService,
+    salaryConfigService,
+    violation: {
+      listTickets: (filter) => listViolationTickets(adapter, filter as any),
+      listRegulations: () => listViolationRegulations(adapter),
+    },
+    policy: {
+      list: () => listCompanyPolicies(adapter),
+    },
     // io được set sau khi createApp trả về (server.ts) -> lấy lazy.
     getIo: () => app.get('io'),
   });
