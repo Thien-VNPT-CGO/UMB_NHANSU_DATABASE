@@ -8,6 +8,13 @@
  *
  * Có thể tách riêng bằng SUPPORT_AI_API_KEY / SUPPORT_AI_MODEL nếu muốn
  * dùng key riêng cho bot hỗ trợ.
+ *
+ * Hỗ trợ sẵn nhà cung cấp khác (Gemini, Groq, OpenRouter...) vì cùng chuẩn
+ * OpenAI-compatible. Ví dụ Gemini free tier:
+ *   SUPPORT_AI_API_KEY=AIza...
+ *   SUPPORT_AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+ *   SUPPORT_AI_MODEL=gemini-4-hydrogen
+ * Nếu chỉ đặt GEMINI_API_KEY (không đặt base URL) thì tự nhận diện Gemini.
  */
 
 export interface SupportAiDiagnosis {
@@ -41,20 +48,48 @@ function readEnv(...names: string[]): string {
   return '';
 }
 
+export const GEMINI_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+export const GEMINI_DEFAULT_MODEL = 'gemini-4-hydrogen';
+
 export function getAiKey(): string {
-  return readEnv('SUPPORT_AI_API_KEY', 'OPENAI_API_KEY');
+  return readEnv('SUPPORT_AI_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_AI_API_KEY');
 }
 
 export function isAiConfigured(): boolean {
   return !!getAiKey();
 }
 
-export function getAiModel(): string {
-  return readEnv('SUPPORT_AI_MODEL', 'OPENAI_MODEL') || 'gpt-4o';
+/** Key Gemini (Google AI Studio) thường bắt đầu bằng "AIza". */
+function looksLikeGeminiKey(key: string): boolean {
+  return /^AIza[0-9A-Za-z_-]{10,}$/.test(key);
 }
 
-function getAiBaseUrl(): string {
-  return (readEnv('SUPPORT_AI_BASE_URL', 'OPENAI_BASE_URL') || 'https://api.openai.com/v1').replace(/\/+$/, '');
+export function getAiBaseUrl(): string {
+  const configured = (readEnv('SUPPORT_AI_BASE_URL', 'OPENAI_BASE_URL') || '').replace(/\/+$/, '');
+  if (configured) return configured;
+  if (looksLikeGeminiKey(getAiKey())) return GEMINI_OPENAI_BASE_URL;
+  return 'https://api.openai.com/v1';
+}
+
+export function isGeminiEndpoint(): boolean {
+  return /generativelanguage\.googleapis\.com/i.test(getAiBaseUrl());
+}
+
+export function getAiModel(): string {
+  const configured = readEnv('SUPPORT_AI_MODEL', 'OPENAI_MODEL');
+  if (configured) return configured;
+  return isGeminiEndpoint() ? GEMINI_DEFAULT_MODEL : 'gpt-4o';
+}
+
+/**
+ * Mức suy luận gửi kèm (Gemini 3/4 luôn "thinking", để mức thấp cho nhanh
+ * và tiết kiệm hạn mức free). Có thể ghi đè bằng SUPPORT_AI_REASONING_EFFORT,
+ * đặt "off" để không gửi tham số này.
+ */
+export function getAiReasoningEffort(): string {
+  const configured = readEnv('SUPPORT_AI_REASONING_EFFORT');
+  if (configured) return configured.toLowerCase() === 'off' ? '' : configured;
+  return isGeminiEndpoint() ? 'low' : '';
 }
 
 const EMPTY_DIAGNOSIS: Omit<SupportAiDiagnosis, 'reply'> = {
@@ -174,9 +209,46 @@ export async function chatCompletionRaw(body: Record<string, unknown>): Promise<
   return callChatCompletions(body);
 }
 
-async function callChatCompletions(body: Record<string, unknown>): Promise<any> {
-  const key = getAiKey();
-  if (!key) throw new Error('AI_NOT_CONFIGURED');
+/** Gemini không nhận các khóa JSON Schema mở rộng của OpenAI. */
+function stripUnsupportedSchemaKeys(node: any): any {
+  if (Array.isArray(node)) return node.map(stripUnsupportedSchemaKeys);
+  if (!node || typeof node !== 'object') return node;
+  const out: Record<string, any> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'additionalProperties' || key === '$schema') continue;
+    out[key] = stripUnsupportedSchemaKeys(value);
+  }
+  return out;
+}
+
+function sanitizeToolsForGemini(tools: any): any {
+  if (!Array.isArray(tools)) return tools;
+  return tools.map((tool: any) => {
+    if (!tool?.function) return tool;
+    return {
+      ...tool,
+      function: {
+        ...tool.function,
+        parameters: stripUnsupportedSchemaKeys(tool.function.parameters),
+      },
+    };
+  });
+}
+
+function buildPayload(body: Record<string, unknown>): Record<string, unknown> {
+  const gemini = isGeminiEndpoint();
+  const effort = getAiReasoningEffort();
+  const payload: Record<string, unknown> = { ...body };
+  if (effort && payload.reasoning_effort === undefined) {
+    payload.reasoning_effort = effort;
+  }
+  if (gemini && payload.tools) {
+    payload.tools = sanitizeToolsForGemini(payload.tools);
+  }
+  return payload;
+}
+
+async function postChatCompletions(body: Record<string, unknown>, key: string): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 70_000);
   try {
@@ -199,6 +271,24 @@ async function callChatCompletions(body: Record<string, unknown>): Promise<any> 
     return data;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function callChatCompletions(body: Record<string, unknown>): Promise<any> {
+  const key = getAiKey();
+  if (!key) throw new Error('AI_NOT_CONFIGURED');
+  const payload = buildPayload(body);
+  try {
+    return await postChatCompletions(payload, key);
+  } catch (err: any) {
+    // Model/proxy không hỗ trợ reasoning_effort -> bỏ tham số và thử lại 1 lần.
+    const addedEffort = payload !== body && payload.reasoning_effort !== body.reasoning_effort;
+    if (addedEffort && /reasoning[_ ]?effort|thinking/i.test(String(err?.message || ''))) {
+      const retry = { ...payload };
+      delete retry.reasoning_effort;
+      return await postChatCompletions(retry, key);
+    }
+    throw err;
   }
 }
 

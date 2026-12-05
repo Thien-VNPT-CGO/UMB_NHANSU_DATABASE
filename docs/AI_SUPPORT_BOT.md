@@ -203,6 +203,19 @@ Sau khi xác minh PIN, **Admin / HR / Giám đốc** có thể hỏi hoặc ra l
 
 **Khi AI hết credits / mất kết nối:** các câu hỏi đơn giản vẫn được trả lời từ dữ liệu thật (đếm/liệt kê ứng viên, lịch phỏng vấn theo ngày, xem chi tiết ứng viên) và có ghi chú “Trả lời nhanh từ dữ liệu hệ thống”. Câu phức tạp hoặc đặt lịch sẽ báo Admin kiểm tra credits/cấu hình. Nạp thêm tại `platform.openai.com → Billing`, hoặc đổi sang key/proxy khác bằng `SUPPORT_AI_API_KEY` + `SUPPORT_AI_BASE_URL` + `SUPPORT_AI_MODEL`.
 
+**Phương án miễn phí — Google Gemini free tier** (hỗ trợ tool calling, đọc ảnh chụp màn hình, JSON output):
+
+```env
+SUPPORT_AI_API_KEY=AIza...                     # https://aistudio.google.com/apikey
+SUPPORT_AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+SUPPORT_AI_MODEL=gemini-4-hydrogen
+SUPPORT_AI_REASONING_EFFORT=low                # giảm thinking, phản hồi nhanh
+```
+
+- Có thể chỉ đặt `GEMINI_API_KEY`; hệ thống tự nhận diện key `AIza…` và dùng base URL + model Gemini mặc định.
+- Bản free tier dùng nội dung gửi lên để cải thiện sản phẩm — nếu cần kín dữ liệu ứng viên thì chuyển sang bản trả phí (Gemini 4 Hydrogen ~$1.50/1M token input).
+- Các nhà cung cấp OpenAI-compatible khác dùng cùng 3 biến (`SUPPORT_AI_BASE_URL` + `SUPPORT_AI_MODEL` + key), ví dụ Groq `https://api.groq.com/openai/v1` với `openai/gpt-oss-120b`.
+
 ### Kênh thông báo vận hành nhân sự (realtime)
 
 Nhóm `-1005948491887` là **nhóm nhận tin**, không phải nhóm hỗ trợ sự cố. Bot tự gửi thông báo realtime khi hệ thống phát sinh:
