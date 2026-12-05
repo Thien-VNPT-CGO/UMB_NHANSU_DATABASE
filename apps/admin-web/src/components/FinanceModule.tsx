@@ -355,6 +355,16 @@ export default function FinanceModule(props: FinanceModuleProps) {
   const [inputsSaving, setInputsSaving] = useState(false);
   const [inputsSavedAt, setInputsSavedAt] = useState<Date | null>(null);
   useEffect(() => { inputsRef.current = inputs; }, [inputs]);
+  // RÀNG BUỘC KỲ: bảng nhập tay/ghi chú CHỈ nhận dòng có period === tháng đang
+  // chọn. Lọc ngay ở nguồn để dù đang ở nhịp render đầu tiên sau khi đổi tháng
+  // (effect xóa inputs chưa chạy) thì ghi chú của tháng trước cũng không thể
+  // hiện lên hay bị autosave ghi chéo sang tháng mới.
+  const monthInputs = useMemo(
+    () => (Array.isArray(inputs) ? inputs : []).filter(
+      (i: any) => String(i?.period || '') === String(month),
+    ),
+    [inputs, month],
+  );
   // Đổi tháng: XÓA NGAY trạng thái tháng cũ (workflow/phiếu/kỳ/bảng công/nhập tay) để
   // tháng mới KHÔNG hiển thị khóa/mở theo quy trình của tháng cũ. Các response cũ
   // về trễ sẽ bị bỏ qua (kiểm tra monthRef trước khi set trong từng loader).
@@ -406,7 +416,12 @@ export default function FinanceModule(props: FinanceModuleProps) {
       if (monthRef.current !== p) return;
       if (inputPendingRef.current.size > 0 || inputTimersRef.current.size > 0 || inputInflightRef.current > 0) return;
       inputsLoadedPeriodRef.current = p;
-      setInputs((Array.isArray(arr) ? arr : []).map((i: any) => ({ ...i, note: String(i?.note ?? '') })));
+      // Chỉ nhận dòng đúng kỳ; dòng cũ thiếu period được gán kỳ hiện tại vì API
+      // đã lọc theo kỳ. Tuyệt đối không đưa dòng của tháng khác vào state.
+      const rows = (Array.isArray(arr) ? arr : [])
+        .filter((i: any) => !i?.period || String(i.period) === p)
+        .map((i: any) => ({ ...i, period: String(i?.period || p), note: String(i?.note ?? '') }));
+      setInputs(rows);
     } catch {
       if (monthRef.current === p) {
         inputsLoadedPeriodRef.current = p;
@@ -770,8 +785,11 @@ export default function FinanceModule(props: FinanceModuleProps) {
     const val = field === 'note' ? String(value ?? '').slice(0, 1000) : String(value ?? '');
     setInputs((prev: any[]) => {
       const arr = Array.isArray(prev) ? [...prev] : [];
-      const i = arr.findIndex(x => x.employee_id === employeeId);
-      if (i >= 0) arr[i] = { ...arr[i], [field]: val };
+      // CHỈ cập nhật dòng của đúng tháng đang chọn. Nếu dòng còn sót của tháng
+      // trước (trước khi effect đổi tháng chạy), bỏ qua và tạo dòng mới cho kỳ
+      // này — tránh ghi chú/số liệu bị chèn lên dữ liệu tháng cũ.
+      const i = arr.findIndex(x => x.employee_id === employeeId && String(x.period || '') === String(month));
+      if (i >= 0) arr[i] = { ...arr[i], period: month, [field]: val };
       else arr.push({ employee_id: employeeId, employeeId, period: month, luong_cb: '', phu_cap: '', ot_extra: '', bonus_extra: '', ung_luong: '', tru_kpi: '', dong_phuc: '', note: field === 'note' ? val : '', [field]: val });
       return arr;
     });
@@ -1276,9 +1294,9 @@ export default function FinanceModule(props: FinanceModuleProps) {
           {activeTab === 'fin-dashboard' && <DashboardTab month={month} finSheet={finSheet} finSheetLoading={finSheetLoading} slips={slips} workflow={workflow} formatVND={formatVND} colVis={colVis} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVisSaving={colVisSaving} />}
           {activeTab === 'fin-timesheet' && <TimesheetTab month={month} finSheet={finSheet} finSheetLoading={finSheetLoading} loadFinSheet={loadFinSheet} formatVND={formatVND} cols={colsVisible('fin-timesheet')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-timesheet']} workflowStep={workflow?.steps?.find((s: any) => s.id === 'fin-timesheet') || null} onConfirmStep={confirmWorkflowStep} showToast={showToast} />}
           {activeTab === 'fin-bcc' && <BccTab month={month} finSheet={finSheet} finSheetLoading={finSheetLoading} formatVND={formatVND} cols={colsVisible('fin-bcc')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-bcc']} workflowStep={workflow?.steps?.find((s: any) => s.id === 'fin-bcc') || null} onConfirmStep={confirmWorkflowStep} showToast={showToast} />}
-          {activeTab === 'fin-calculate' && <CalculateTab month={month} formula={formula} setFormula={setFormula} inputs={inputs} inputsLoading={inputsLoading} allEmployees={allEmployees} finSheet={finSheet} finSheetLoading={finSheetLoading} salaryConfigs={salaryConfigs} saveFormula={saveFormula} upsertInput={upsertInput} saveAllInputs={saveAllInputs} loadFormula={loadFormula} loadInputs={loadInputs} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} runs={runs} workflow={workflow} inputsSaving={inputsSaving} pendingCount={pendingCount} inputsSavedAt={inputsSavedAt} cols={colsVisible('fin-calculate')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-calculate']} />}
+          {activeTab === 'fin-calculate' && <CalculateTab month={month} formula={formula} setFormula={setFormula} inputs={monthInputs} inputsLoading={inputsLoading} allEmployees={allEmployees} finSheet={finSheet} finSheetLoading={finSheetLoading} salaryConfigs={salaryConfigs} saveFormula={saveFormula} upsertInput={upsertInput} saveAllInputs={saveAllInputs} loadFormula={loadFormula} loadInputs={loadInputs} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} runs={runs} workflow={workflow} inputsSaving={inputsSaving} pendingCount={pendingCount} inputsSavedAt={inputsSavedAt} cols={colsVisible('fin-calculate')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-calculate']} />}
           {activeTab === 'fin-payroll-sheet' && <PayrollSheetTab month={month} slips={slips} allEmployees={allEmployees} formatVND={formatVND} stageBadge={stageBadge} cols={colsVisible('fin-payroll-sheet')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-sheet']} />}
-          {activeTab === 'fin-payroll-periods' && <PayrollPeriodsTab month={month} runs={runs} runsLoading={runsLoading} loadRuns={loadRuns} slips={slips} allEmployees={allEmployees} formatVND={formatVND} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} payRunAction={payRunAction} onNavigateTab={goTab} inputs={inputs} loadInputs={loadInputs} loadSlips={loadSlips} showToast={showToast} financeEditable={isFinance} workflow={workflow} currentUser={currentUser} cols={payrollPeriodsCols} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-periods']} />}
+          {activeTab === 'fin-payroll-periods' && <PayrollPeriodsTab month={month} runs={runs} runsLoading={runsLoading} loadRuns={loadRuns} slips={slips} allEmployees={allEmployees} formatVND={formatVND} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} payRunAction={payRunAction} onNavigateTab={goTab} inputs={monthInputs} loadInputs={loadInputs} loadSlips={loadSlips} showToast={showToast} financeEditable={isFinance} workflow={workflow} currentUser={currentUser} cols={payrollPeriodsCols} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-periods']} />}
           {activeTab === 'fin-payslips' && <PayslipsTab month={month} slips={slips} slipsLoading={slipsLoading} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} stageBadge={stageBadge} slipQrUrl={slipQrUrl} fastSignLap={fastSignLap} fastSignLapAll={fastSignLapAll} fastSignLapBranch={fastSignLapBranch} publishBranch={publishBranch} publishSlip={publishSlip} returnSlip={returnSlip} markPaidSlip={markPaidSlip} syncSlipDrive={syncSlipDrive} downloadSlipPdf={downloadSlipPdf} cols={colsVisible('fin-payslips')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payslips']} />}
           {activeTab === 'fin-payment' && <PaymentTab month={month} slips={slips} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} slipQrUrl={slipQrUrl} markPaidSlip={markPaidSlip} downloadSlipPdf={downloadSlipPdf} exportPaymentFile={exportPaymentFile} readOnly={contentReadOnly} cols={colsVisible('fin-payment')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payment']} />}
           {activeTab === 'fin-signatures' && <SignatureTemplatesTab currentUser={currentUser} showToast={showToast} />}

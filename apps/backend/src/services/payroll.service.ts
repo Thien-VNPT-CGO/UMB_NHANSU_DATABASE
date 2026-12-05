@@ -1253,7 +1253,13 @@ export class PayrollService {
   }
 
   async getInputs(period: string) {
-    return this.repo.getPayrollInputs(period).catch(() => []);
+    const target = String(period || '').trim();
+    const rows = await this.repo.getPayrollInputs(target).catch(() => []);
+    // Ràng buộc kỳ lần cuối ở backend: dù repo/bộ nhớ có sót dòng của tháng
+    // khác thì API cũng không bao giờ trả về để UI hiển thị/ghi chú chéo kỳ.
+    return (Array.isArray(rows) ? rows : []).filter(
+      (i: any) => String(i?.period || '') === target,
+    );
   }
 
   async upsertInput(period: string, data: any, actorId: string, opts?: { flush?: boolean }) {

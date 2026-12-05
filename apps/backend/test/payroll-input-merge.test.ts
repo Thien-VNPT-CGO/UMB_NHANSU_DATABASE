@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mergePayrollInputRows } from '../src/services/google-sheets-sync.service.js';
+import { PayrollService } from '../src/services/payroll.service.js';
 import { MockSheetsAdapter } from '../src/repositories/mock-sheets.adapter.js';
 
 /**
@@ -86,4 +87,23 @@ test('ghi chú nhập tay chỉ thuộc đúng tháng, sang tháng mới không 
   await repo.upsertPayrollInput({ ...base, period: '2026-12', employee_id: 'E1', note: 'Đã cập nhật tháng 12' });
   assert.equal((await repo.getPayrollInputs('2026-11'))[0]?.note, 'Ghi chú tháng 11');
   assert.equal((await repo.getPayrollInputs('2026-12'))[0]?.note, 'Đã cập nhật tháng 12');
+});
+
+test('PayrollService.getInputs chặn tuyệt đối dòng/ghi chú của kỳ khác', async () => {
+  // Repo cố tình trả lẫn dòng tháng 10 trong khi API hỏi tháng 11: lớp service
+  // phải lọc lại, không để UI nhận ghi chú tháng trước.
+  const repo = {
+    getPayrollInputs: async () => [
+      { period: '2026-11', employee_id: 'E1', note: 'Ghi chú tháng 11' },
+      { period: '2026-10', employee_id: 'E1', note: 'Ghi chú tháng 10' },
+      { period: '2026-11', employee_id: 'E2', note: 'Ghi chú NV2 tháng 11' },
+    ],
+  } as any;
+  const service = new PayrollService(repo);
+  const rows = await service.getInputs('2026-11');
+
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((r: any) => r.period === '2026-11'));
+  assert.equal(rows.find((r: any) => r.employee_id === 'E1')?.note, 'Ghi chú tháng 11');
+  assert.equal(rows.some((r: any) => String(r.note || '').includes('tháng 10')), false);
 });
