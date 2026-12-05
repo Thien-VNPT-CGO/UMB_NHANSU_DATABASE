@@ -10745,19 +10745,6 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     }
   });
 
-  // Lịch sử yêu cầu xử lý tự động (nhóm Nội bộ) để đối chiếu ai yêu cầu gì.
-  app.get('/support/audit', authMiddleware, requireRole(SUPPORT_VIEW_ROLES), async (req, res) => {
-    try {
-      const limit = Math.max(1, Math.min(500, Number((req.query as any)?.limit) || 100));
-      const chatId = String((req.query as any)?.chatId || '').trim();
-      const action = String((req.query as any)?.action || '').trim();
-      const entries = await listSupportAudit({ chatId, action, limit });
-      res.json(entries);
-    } catch (err: any) {
-      res.status(500).json({ error: 'SUPPORT_AUDIT_FAILED', message: err?.message || String(err) });
-    }
-  });
-
   app.post('/support/tickets/:id/approve', authMiddleware, requireRole(['ADMIN', 'DIRECTOR']), async (req: AuthenticatedRequest, res) => {
     try {
       const ticket = await supportBotService.approveTicket(
