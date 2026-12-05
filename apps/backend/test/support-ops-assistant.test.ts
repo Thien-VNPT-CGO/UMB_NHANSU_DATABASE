@@ -11,6 +11,7 @@ import {
   parseVnDate,
   runOpsAgent,
   todayVnDate,
+  tryOfflineOpsReply,
 } from '../src/services/support/ops-assistant.js';
 
 const TODAY = '2026-12-04';
@@ -267,4 +268,96 @@ test('runOpsAgent: proxy không hỗ trợ tools vẫn trả lời được', as
 
 test('todayVnDate: trả đúng định dạng YYYY-MM-DD', () => {
   assert.match(todayVnDate(), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('tryOfflineOpsReply: đếm ứng viên hôm nay khi AI không khả dụng', async () => {
+  const calls: any[] = [];
+  const runTool = async (name: string, args: any) => {
+    calls.push({ name, args });
+    return {
+      count: 2,
+      candidates: [
+        { full_name: 'Nguyễn Văn A', ai_score: 10, status: 'NEW', branch: 'CN130' },
+        { full_name: 'Trần Thị B', ai_score: 10, status: 'NEW', branch: 'CN130' },
+      ],
+    };
+  };
+  const reply = await tryOfflineOpsReply({
+    text: 'Có bao nhiêu ứng viên đăng ký ứng tuyển hôm nay?',
+    todayVn: TODAY,
+    runTool,
+  });
+  assert.ok(reply);
+  assert.deepEqual(reply.toolsUsed, ['search_candidates']);
+  assert.deepEqual(calls[0].args, { limit: 30, created_date: TODAY });
+  assert.match(reply.reply, /Có 2 ứng viên/);
+  assert.match(reply.reply, /Nguyễn Văn A/);
+});
+
+test('tryOfflineOpsReply: lịch phỏng vấn theo ngày', async () => {
+  const calls: any[] = [];
+  const runTool = async (name: string, args: any) => {
+    calls.push({ name, args });
+    return {
+      count: 1,
+      interviews: [{
+        full_name: 'Lê Văn C',
+        interview_time: '14:00',
+        apply_position: 'Kế toán',
+        branch: 'CN200',
+      }],
+    };
+  };
+  const reply = await tryOfflineOpsReply({
+    text: 'Lịch phỏng vấn ngày 10/12',
+    todayVn: TODAY,
+    runTool,
+  });
+  assert.ok(reply);
+  assert.deepEqual(calls[0], { name: 'list_interviews', args: { date: '2026-12-10' } });
+  assert.match(reply.reply, /10\/12\/2026/);
+  assert.match(reply.reply, /14:00 · Lê Văn C/);
+});
+
+test('tryOfflineOpsReply: xem chi tiết ứng viên', async () => {
+  const calls: any[] = [];
+  const runTool = async (name: string, args: any) => {
+    calls.push({ name, args });
+    return {
+      found: true,
+      candidate: {
+        submission_id: 'SUB_1',
+        full_name: 'Nguyễn Văn A',
+        phone: '0901234567',
+        apply_position: 'Nhân viên bán hàng',
+        branch: 'CN130',
+        ai_score: 10,
+        status: 'NEW',
+        created_date_vn: TODAY,
+      },
+    };
+  };
+  const reply = await tryOfflineOpsReply({
+    text: 'Xem chi tiết UV Nguyễn Văn A',
+    todayVn: TODAY,
+    runTool,
+  });
+  assert.ok(reply);
+  assert.deepEqual(calls[0], { name: 'get_candidate_detail', args: { candidate_name: 'UV Nguyễn Văn A' } });
+  assert.match(reply.reply, /0901234567/);
+  assert.match(reply.reply, /10\/14/);
+});
+
+test('tryOfflineOpsReply: không đoán bừa câu phức tạp hoặc đặt lịch', async () => {
+  const runTool = async () => ({});
+  assert.equal(await tryOfflineOpsReply({
+    text: 'Hệ thống chấm công đang bị lỗi',
+    todayVn: TODAY,
+    runTool,
+  }), null);
+  assert.equal(await tryOfflineOpsReply({
+    text: 'Đặt lịch PV cho UV A ngày 10/12 lúc 14h00',
+    todayVn: TODAY,
+    runTool,
+  }), null);
 });

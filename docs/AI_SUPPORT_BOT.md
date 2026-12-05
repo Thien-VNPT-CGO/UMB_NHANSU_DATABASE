@@ -201,6 +201,8 @@ Sau khi xác minh PIN, **Admin / HR / Giám đốc** có thể hỏi hoặc ra l
 4. Mở Admin web → **Sự cố hỗ trợ** → bảng **Lịch sử yêu cầu xử lý tự động** để đối chiếu.
 5. Báo lỗi thử bằng `/baoloi` → mô tả lỗi → `/gui`; bot phải trả thẻ **⚡ ĐÃ XỬ LÝ TỰ ĐỘNG** và ghi thêm một dòng lịch sử loại `TICKET_AUTO_PROCESS`.
 
+**Khi AI hết credits / mất kết nối:** các câu hỏi đơn giản vẫn được trả lời từ dữ liệu thật (đếm/liệt kê ứng viên, lịch phỏng vấn theo ngày, xem chi tiết ứng viên) và có ghi chú “Trả lời nhanh từ dữ liệu hệ thống”. Câu phức tạp hoặc đặt lịch sẽ báo Admin kiểm tra credits/cấu hình. Nạp thêm tại `platform.openai.com → Billing`, hoặc đổi sang key/proxy khác bằng `SUPPORT_AI_API_KEY` + `SUPPORT_AI_BASE_URL` + `SUPPORT_AI_MODEL`.
+
 ### Kênh thông báo vận hành nhân sự (realtime)
 
 Nhóm `-1005948491887` là **nhóm nhận tin**, không phải nhóm hỗ trợ sự cố. Bot tự gửi thông báo realtime khi hệ thống phát sinh:

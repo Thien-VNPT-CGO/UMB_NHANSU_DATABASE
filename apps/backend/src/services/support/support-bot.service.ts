@@ -108,6 +108,7 @@ import {
   looksLikeOpsRequest,
   runOpsAgent,
   todayVnDate,
+  tryOfflineOpsReply,
 } from './ops-assistant.js';
 
 const MAX_PHOTOS_PER_TICKET = 6;
@@ -989,6 +990,7 @@ export class SupportBotService {
 
     await sendChatAction(chatId, 'typing').catch(() => undefined);
     let result: Awaited<ReturnType<typeof runOpsAgent>>;
+    let offlineReply = false;
     try {
       result = await runOpsAgent({
         systemPrompt,
@@ -1000,23 +1002,34 @@ export class SupportBotService {
       recordSupportError({ source: 'support.ops-assistant', message: err?.message || err });
       console.error('[support-bot] Ops AI error:', err?.message || err);
       const errorText = String(err?.message || err).slice(0, 500);
-      await recordSupportAudit({
-        chat_id: chatId,
-        chat_title: String(session.data.chat_title || ''),
-        telegram_user_id: String(session.data.telegram_user_id || ''),
-        telegram_username: String(session.data.telegram_username || ''),
-        sender_name: requesterName,
-        role: identity.role,
-        action: 'OPS_REQUEST',
-        request: userText.slice(0, 2000),
-        result: `Lỗi xử lý: ${errorText}`,
-      }).catch(() => undefined);
-      await sendMessage(chatId, [
-        uiHeader('🤖 <b>TRỢ LÝ VẬN HÀNH</b>', 'Tạm thời chưa xử lý được'),
-        '',
-        uiCard(['Trợ lý AI đang bận. Bạn thử lại sau ít phút hoặc báo Admin kiểm tra cấu hình AI.']),
-      ].join('\n'));
-      return true;
+      // AI lỗi (hết credits, mất mạng, proxy...) -> vẫn trả lời câu hỏi đơn giản
+      // bằng dữ liệu thật qua tool, không để người dùng bị chặn hoàn toàn.
+      const offline = await tryOfflineOpsReply({ text: userText, todayVn, runTool: executor })
+        .catch(() => null);
+      if (!offline) {
+        await recordSupportAudit({
+          chat_id: chatId,
+          chat_title: String(session.data.chat_title || ''),
+          telegram_user_id: String(session.data.telegram_user_id || ''),
+          telegram_username: String(session.data.telegram_username || ''),
+          sender_name: requesterName,
+          role: identity.role,
+          action: 'OPS_REQUEST',
+          request: userText.slice(0, 2000),
+          result: `Lỗi xử lý: ${errorText}`,
+        }).catch(() => undefined);
+        const aiHint = /no credits|quota|billing|insufficient/i.test(errorText)
+          ? 'Tài khoản AI đã hết credits. Admin nạp thêm tại platform.openai.com → Billing.'
+          : 'Trợ lý AI đang bận hoặc cấu hình chưa đúng.';
+        await sendMessage(chatId, [
+          uiHeader('🤖 <b>TRỢ LÝ VẬN HÀNH</b>', 'Tạm thời chưa xử lý được'),
+          '',
+          uiCard([aiHint, 'Bạn thử lại sau ít phút.']),
+        ].join('\n'));
+        return true;
+      }
+      result = offline;
+      offlineReply = true;
     }
 
     session.data.ops_history = [
@@ -1048,6 +1061,9 @@ export class SupportBotService {
       result.actions.length ? '' : null,
       result.actions.length
         ? uiTip('Lịch phỏng vấn vừa được cập nhật vào hệ thống.')
+        : null,
+      offlineReply
+        ? uiTip('Trả lời nhanh từ dữ liệu hệ thống (AI đang tạm gián đoạn).')
         : null,
       uiTip(`Đã ghi lịch sử yêu cầu của ${escapeHtml(requesterName)} · ${escapeHtml(roleLabel(identity.role))}.`),
     ].filter(Boolean).join('\n'));

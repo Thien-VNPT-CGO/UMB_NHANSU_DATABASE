@@ -700,3 +700,183 @@ export async function runOpsAgent(input: OpsAgentInput): Promise<OpsAgentResult>
     actions,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Fallback khi LLM không khả dụng (hết credits / mất mạng / cấu hình sai).
+// Trả lời trực tiếp các câu hỏi đơn giản bằng tool nội bộ, không cần model.
+// ---------------------------------------------------------------------------
+
+export interface OfflineOpsReply extends OpsAgentResult {
+  offline: true;
+}
+
+function shiftIsoDate(iso: string, days: number): string {
+  const ms = Date.parse(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return iso;
+  return new Date(ms + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Đoán ngày trong câu hỏi: hôm nay / hôm qua / 10/12 / 2026-12-10. */
+export function extractOpsDate(text: unknown, today = todayVnDate()): string | null {
+  const raw = String(text ?? '');
+  const folded = foldText(raw);
+  if (!folded) return null;
+  if (/\b(hom nay|ngay hom nay|trong ngay)\b/.test(folded)) return today;
+  if (/\b(hom qua|ngay hom qua)\b/.test(folded)) return shiftIsoDate(today, -1);
+
+  const iso = raw.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (iso) return parseVnDate(iso[1], today);
+
+  const dm = raw.match(/(?:ng[àa]y\s*)?(\d{1,2})\s*[\/\-.]\s*(\d{1,2})(?:\s*[\/\-.]\s*(\d{2,4}))?/i);
+  if (dm) {
+    // Dùng nhóm capture thay vì dm[0] để tránh dính chữ "ngày" vào chuỗi ngày.
+    const value = [dm[1], dm[2], dm[3]].filter(Boolean).join('/');
+    return parseVnDate(value, today);
+  }
+  return null;
+}
+
+/** Điểm AI trong câu hỏi: "điểm 10", "điểm AI 10/14". */
+function extractOpsScore(text: string): number | null {
+  const slash = text.match(/(\d{1,2})\s*\/\s*14\b/);
+  if (slash) return Number(slash[1]);
+  const folded = foldText(text);
+  const word = folded.match(/\bdiem\s*(?:ai\s*)?(\d{1,2})\b/);
+  if (word) return Number(word[1]);
+  return null;
+}
+
+function extractCandidateName(text: string): string {
+  const match = String(text || '').trim().match(
+    /(?:ứng viên|ung vien|uv|hồ sơ|ho so|thông tin|thong tin|xem chi tiết|xem chi tiet)\s+(.+)$/i,
+  );
+  if (!match) return '';
+  return match[1]
+    .replace(/\s+(giúp|giup|với|voi|nhé|nhe|ạ)\b.*$/i, '')
+    .replace(/[?.!]+$/, '')
+    .trim();
+}
+
+function offlineInterviewReply(date: string, result: any): string {
+  const rows: any[] = Array.isArray(result?.interviews) ? result.interviews : [];
+  const total = Number(result?.count ?? rows.length);
+  const title = `Lịch phỏng vấn ngày ${formatDateVn(date)}`;
+  if (!total) return `${title}: chưa có lịch nào.`;
+  const lines = [`${title}: ${total} lịch`];
+  rows.slice(0, 20).forEach((c, i) => {
+    const time = String(c?.interview_time || '--:--').slice(0, 5);
+    const extra = [c?.apply_position, c?.branch].filter(Boolean).join(' · ');
+    lines.push(`${i + 1}. ${time} · ${c?.full_name || 'Ứng viên'}${extra ? ` · ${extra}` : ''}`);
+  });
+  if (total > 20) lines.push(`… và ${total - 20} lịch khác.`);
+  return lines.join('\n');
+}
+
+function offlineCandidateListReply(result: any, date: string | null, score: number | null): string {
+  const rows: any[] = Array.isArray(result?.candidates) ? result.candidates : [];
+  const total = Number(result?.count || 0);
+  const scope: string[] = [];
+  if (date) scope.push(`ngày ${formatDateVn(date)}`);
+  if (score !== null) scope.push(`điểm AI ${score}/14`);
+  const label = scope.length ? ` ${scope.join(', ')}` : '';
+  const lines = [`Có ${total} ứng viên${label}.`];
+  rows.slice(0, 20).forEach((c, i) => {
+    const extra = [c?.status, c?.branch].filter(Boolean).join(' · ');
+    lines.push(`${i + 1}. ${c?.full_name || 'Ứng viên'} · ${c?.ai_score ?? 0}/14${extra ? ` · ${extra}` : ''}`);
+  });
+  if (total > 20) lines.push(`… và ${total - 20} ứng viên khác.`);
+  return lines.join('\n');
+}
+
+function offlineCandidateDetailReply(result: any, name: string): string {
+  if (result?.found && result.candidate) {
+    const c = result.candidate;
+    return [
+      `Hồ sơ ${c.full_name || name}`,
+      `• Mã: ${c.submission_id || '—'}`,
+      `• SĐT: ${c.phone || '—'}`,
+      `• Vị trí: ${c.apply_position || '—'}`,
+      `• Chi nhánh: ${c.branch || '—'}`,
+      `• Điểm AI: ${c.ai_score ?? 0}/14`,
+      `• Trạng thái: ${c.status || '—'}`,
+      `• Ngày đăng ký: ${c.created_date_vn ? formatDateVn(String(c.created_date_vn).slice(0, 10)) : '—'}`,
+      c.interview_date
+        ? `• Lịch PV: ${formatDateVn(String(c.interview_date).slice(0, 10))} ${String(c.interview_time_slot || '').slice(0, 5)}`
+        : '• Lịch PV: chưa có',
+    ].join('\n');
+  }
+  if (result?.ambiguous && Array.isArray(result.matches)) {
+    return [
+      `Có ${result.matches.length} ứng viên khớp "${name}":`,
+      ...result.matches.slice(0, 10).map((c: any, i: number) =>
+        `${i + 1}. ${c.full_name} · ${c.ai_score ?? 0}/14${c.status ? ` · ${c.status}` : ''}`),
+      'Bạn gửi rõ họ tên hoặc mã hồ sơ giúp mình nhé.',
+    ].join('\n');
+  }
+  return String(result?.error || `Không tìm thấy ứng viên "${name}".`);
+}
+
+/**
+ * Trả lời nhanh khi không gọi được LLM. Chỉ xử lý các câu hỏi đơn giản,
+ * an toàn (đọc dữ liệu); câu phức tạp/đặt lịch vẫn trả null để báo lỗi.
+ */
+export async function tryOfflineOpsReply(input: {
+  text: unknown;
+  todayVn?: string;
+  runTool: (name: string, args: any) => Promise<any>;
+}): Promise<OfflineOpsReply | null> {
+  const text = String(input.text ?? '').trim();
+  if (!text) return null;
+  const folded = foldText(text);
+  const today = input.todayVn || todayVnDate();
+  const date = extractOpsDate(text, today);
+  const score = extractOpsScore(text);
+  const isScheduling = /\b(dat|xep|doi|huy)\s*lich\b/.test(folded);
+
+  // 1) Lịch phỏng vấn theo ngày.
+  if (!isScheduling
+    && /\b(lich\s*(phong\s*van|pv)|phong\s*van)\b/.test(folded)
+    && /\b(ngay|hom|\d{1,2}[\/\-.]\d{1,2})\b/.test(folded)
+    && date) {
+    const result = await input.runTool('list_interviews', { date });
+    return {
+      offline: true,
+      toolsUsed: ['list_interviews'],
+      actions: [],
+      reply: offlineInterviewReply(date, result),
+    };
+  }
+
+  // 2) Xem chi tiết một ứng viên.
+  if (/\b(chi\s*tiet|thong\s*tin|xem)\b/.test(folded)
+    && /\b(ung\s*vien|uv|ho\s*so)\b/.test(folded)) {
+    const name = extractCandidateName(text);
+    if (name) {
+      const result = await input.runTool('get_candidate_detail', { candidate_name: name });
+      return {
+        offline: true,
+        toolsUsed: ['get_candidate_detail'],
+        actions: [],
+        reply: offlineCandidateDetailReply(result, name),
+      };
+    }
+  }
+
+  // 3) Đếm / liệt kê ứng viên.
+  const asksCandidates = /\b(ung\s*vien|uv|ho\s*so|thi\s*sinh)\b/.test(folded);
+  const asksCountList = /\b(bao\s*nhieu|danh\s*sach|liet\s*ke|dem|tong|dang\s*ky|ung\s*tuyen|co\s*(may|bao nhieu))\b/.test(folded);
+  if (asksCandidates && asksCountList) {
+    const args: Record<string, any> = { limit: 30 };
+    if (date) args.created_date = date;
+    if (score !== null) args.ai_score = score;
+    const result = await input.runTool('search_candidates', args);
+    return {
+      offline: true,
+      toolsUsed: ['search_candidates'],
+      actions: [],
+      reply: offlineCandidateListReply(result, date, score),
+    };
+  }
+
+  return null;
+}
