@@ -567,11 +567,11 @@ export async function buildKyLuongXlsx(period: string, runs: any[]): Promise<Buf
 
 /* ============================================================
    PAYMENT EXPORT — đủ cột, phân theo từng chi nhánh.
-   Xuất 3 file: CHƯA XUẤT PHIẾU LƯƠNG (DRAFT/RECONCILED/APPROVED)
+   Xuất 3 file: CHƯA XUẤT PHIẾU LƯƠNG (kỳ ĐÃ ĐỐI SOÁT, chưa gửi NV)
    + CHƯA CHUYỂN KHOẢN (CONFIRMED) + ĐÃ THÀNH TOÁN (PAID).
    ============================================================ */
-/** Trạng thái "chưa xuất phiếu lương": phiếu đã tạo ở kỳ nhưng chưa gửi NV (chưa PUBLISHED). */
-const PAYMENT_UNPUBLISHED_STATUSES = new Set(['DRAFT', 'RECONCILED', 'APPROVED']);
+/** Phiếu đã phát hành/khóa — không còn thuộc nhóm "chưa xuất phiếu lương". */
+const SLIP_ISSUED_STATUSES = new Set(['PUBLISHED', 'CONFIRMED', 'PAID', 'COMPLAINED']);
 /** Nhãn tiếng Việt cho cột TRẠNG THÁI — kế toán đọc trực tiếp trên file. */
 const SLIP_STATUS_LABEL: Record<string, string> = {
   DRAFT: 'Nháp — chưa gửi NV',
@@ -583,17 +583,28 @@ const SLIP_STATUS_LABEL: Record<string, string> = {
   PAID: 'Đã chuyển khoản',
 };
 export type PaymentExportStatus = 'CONFIRMED' | 'PAID' | 'UNPUBLISHED';
+/**
+ * Phiếu CHƯA XUẤT PHIẾU LƯƠNG: KỲ LƯƠNG đã ĐỐI SOÁT (RECONCILED) nhưng phiếu chưa gửi NV.
+ * Lưu ý: "Đối soát" là trạng thái của KỲ LƯƠNG (run) — phiếu từng NV vẫn DRAFT
+ * cho tới khi Kế toán bấm Gửi NV, nên phải tra theo `run_id`.
+ */
+export function isUnpublishedReconciledSlip(s: any, runStatusById?: Map<string, string>): boolean {
+  const st = String(s?.status || '').toUpperCase();
+  if (SLIP_ISSUED_STATUSES.has(st)) return false;
+  const runSt = String(runStatusById?.get(String(s?.run_id || '')) || '').toUpperCase();
+  return runSt === 'RECONCILED' || st === 'RECONCILED';
+}
 /** Lọc phiếu theo file PAYMENT cần xuất (dùng chung cho Excel + đếm số lượng). */
-export function filterPaymentExportSlips(slips: any[], statusFilter?: PaymentExportStatus): any[] {
+export function filterPaymentExportSlips(slips: any[], statusFilter?: PaymentExportStatus, runStatusById?: Map<string, string>): any[] {
   return (slips || []).filter(s => {
     const st = String(s?.status || '').toUpperCase();
-    if (statusFilter === 'UNPUBLISHED') return PAYMENT_UNPUBLISHED_STATUSES.has(st);
+    if (statusFilter === 'UNPUBLISHED') return isUnpublishedReconciledSlip(s, runStatusById);
     if (statusFilter) return st === statusFilter;
     return ['CONFIRMED', 'PAID'].includes(st);
   });
 }
-export async function buildPaymentExportXlsx(period: string, slips: any[], empMap: Map<string, any>, statusFilter?: PaymentExportStatus, blockLabel?: string): Promise<Buffer> {
-  const all = filterPaymentExportSlips(slips, statusFilter);
+export async function buildPaymentExportXlsx(period: string, slips: any[], empMap: Map<string, any>, statusFilter?: PaymentExportStatus, blockLabel?: string, runStatusById?: Map<string, string>): Promise<Buffer> {
+  const all = filterPaymentExportSlips(slips, statusFilter, runStatusById);
   const byBranch = groupByBranch(all, (s: any) => empMap.get(String(s?.employee_id))?.default_branch_id || s?.branch_id);
   const wb = newWorkbook();
   const COLS = ['STT', 'MÃ NV', 'HỌ TÊN', 'CHI NHÁNH', 'GIỜ CÔNG', 'LƯƠNG CA', 'LCB (THÁNG)', 'OT THÊM', 'BONUS', 'TỔNG CỘNG', 'TRỪ KPI/PHẠT', 'ỨNG LƯƠNG', 'TRỪ ĐỒNG PHỤC', 'TỔNG LƯƠNG', 'THỰC LÃNH', 'NGÂN HÀNG', 'SỐ TÀI KHOẢN', 'CHỦ TÀI KHOẢN', 'TRẠNG THÁI'];
@@ -663,11 +674,17 @@ export async function buildPaymentExportXlsx(period: string, slips: any[], empMa
       const thuc = Number(s?.thuc_lanh ?? s?.net_pay) || 0;
       bTong += tongCong; bThuc += thuc;
       const row = ws.getRow(rowIdx);
+      const slipSt = String(s?.status || '').toUpperCase();
+      // File CHƯA XUẤT PHIẾU LƯƠNG: phiếu có thể vẫn DRAFT dù KỲ LƯƠNG đã Đối soát
+      // → hiển thị đúng bước kế toán cần thấy.
+      const statusLabel = (statusFilter === 'UNPUBLISHED' && (!slipSt || slipSt === 'DRAFT'))
+        ? 'Đã đối soát — chưa gửi NV'
+        : (SLIP_STATUS_LABEL[slipSt] || String(s?.status || ''));
       row.values = [stt, s?.employee_code, s?.full_name, branchLabelOf(g.key),
         Number(s?.standard_hours) || 0, Number(s?.standard_pay) || 0, Number(s?.luong_cb) || 0, Number(s?.ot_extra) || 0, Number(s?.bonus) || 0,
         tongCong, kpi, Number(s?.ung_luong) || 0, Number(s?.dong_phuc) || 0, tl, thuc,
         s?.bank_name || '—', s?.bank_account || '—', s?.bank_holder || s?.full_name || '—',
-        SLIP_STATUS_LABEL[String(s?.status || '').toUpperCase()] || String(s?.status || '')];
+        statusLabel];
       row.eachCell((cell, col) => {
         bodyCell(cell, { align: col === 1 || col === 2 ? 'center' : (col >= 6 && col <= 15 ? 'right' : 'left'), fmt: col === 5 ? hoursFmt : col >= 6 && col <= 15 ? money : undefined, bold: col === 15 });
       });

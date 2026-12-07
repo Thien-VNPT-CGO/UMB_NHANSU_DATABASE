@@ -417,8 +417,8 @@ export class PayslipDriveService {
   }
 
   /** Xuất 3 FILE PAYMENT (đủ cột, theo chi nhánh) lên Drive root riêng (1hbE...).
-   * - PAYMENT_CHUA_XUAT_PHIEU_LUONG_TMM.YYYY.xlsx: phiếu chưa gửi NV (DRAFT/RECONCILED/APPROVED)
-   *   — kế toán kiểm tra ai còn thiếu phiếu lương trước khi chuyển khoản.
+   * - PAYMENT_CHUA_XUAT_PHIEU_LUONG_TMM.YYYY.xlsx: KỲ LƯƠNG đã ĐỐI SOÁT (RECONCILED)
+   *   nhưng phiếu chưa gửi NV — kế toán kiểm tra trước khi xuất phiếu/chuyển khoản.
    * - PAYMENT_CHUA_CHUYEN_KHOAN_TMM.YYYY.xlsx: phiếu CONFIRMED (NV đã ký, chờ CK)
    * - PAYMENT_DA_THANH_TOAN_TMM.YYYY.xlsx: phiếu PAID (đã chuyển khoản)
    * Kế toán chọn khối cần xuất (`batch`):
@@ -443,27 +443,32 @@ export class PayslipDriveService {
       { status: 'PAID' as const, fileName: `PAYMENT_DA_THANH_TOAN${fileTag}_T${mm}.${yyyy}.xlsx` },
     ];
     try {
-      const { slips, empMap } = await this.latestSlipsOfPeriod(period);
+      const { slips, empMap, runs } = await this.latestSlipsOfPeriod(period);
+      // Trạng thái "Đối soát" nằm ở KỲ LƯƠNG (run), không ở từng phiếu (phiếu vẫn
+      // DRAFT tới khi gửi NV) → cần map run_id → status để lọc file chưa xuất phiếu.
+      const runStatusById = new Map<string, string>(
+        (runs || []).map((r: any) => [String(r?.run_id || ''), String(r?.status || '').toUpperCase()]),
+      );
       const scopedSlips = batchId
         ? (slips || []).filter((s: any) => employeeInBatch(s?.group ?? empMap.get(String(s?.employee_id))?.group, batchId))
         : (slips || []);
       if (!scopedSlips.length) {
         throw new Error(`Không có phiếu lương nào thuộc ${batchLabel} trong ${month} — chưa cần xuất file.`);
       }
-      // Chỉ xuất khi có ít nhất 1 phiếu rơi vào 1 trong 3 file (chưa gửi NV /
+      // Chỉ xuất khi có ít nhất 1 phiếu rơi vào 1 trong 3 file (kỳ đã đối soát /
       // chờ CK / đã CK). Phiếu đã gửi NV nhưng NV chưa ký (PUBLISHED/COMPLAINED)
       // chưa thuộc file nào — tránh xuất 3 file rỗng.
-      if (!filesDef.some(def => filterPaymentExportSlips(scopedSlips, def.status).length > 0)) {
-        throw new Error(`Không có phiếu nào thuộc ${batchLabel} trong ${month} ở trạng thái cần xuất (chưa xuất phiếu lương / chờ chuyển khoản / đã thanh toán).`);
+      if (!filesDef.some(def => filterPaymentExportSlips(scopedSlips, def.status, runStatusById).length > 0)) {
+        throw new Error(`Không có phiếu nào thuộc ${batchLabel} trong ${month} ở trạng thái cần xuất (kỳ đã đối soát chưa gửi phiếu / chờ chuyển khoản / đã thanh toán).`);
       }
       const drive = getDriveStorage();
       if (!drive.isConfigured()) throw new Error('DRIVE_NOT_CONFIGURED: Google Drive chưa được cấu hình trên máy chủ!');
       const files: Array<{ fileName: string; link?: string; count?: number; status?: string }> = [];
       let total = 0, count = 0, unpublishedCount = 0, firstLink: string | undefined, firstAnyLink: string | undefined;
       for (const def of filesDef) {
-        const buf = await buildPaymentExportXlsx(period, scopedSlips, empMap, def.status, batchLabel);
+        const buf = await buildPaymentExportXlsx(period, scopedSlips, empMap, def.status, batchLabel, runStatusById);
         const up = await drive.uploadBuffer(def.fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buf, [month], rootId, { upsert: true, appProperties: { kind: 'payment-export', period, batch: batchKey, status: def.status } });
-        const target = filterPaymentExportSlips(scopedSlips, def.status);
+        const target = filterPaymentExportSlips(scopedSlips, def.status, runStatusById);
         if (!firstAnyLink && up.viewUrl) firstAnyLink = up.viewUrl;
         // Chỉ cộng tiền/số phiếu CHUYỂN KHOẢN (CONFIRMED + PAID); file
         // CHƯA XUẤT PHIẾU LƯƠNG chỉ để kế toán kiểm tra, không phải tiền cần CK.

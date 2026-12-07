@@ -456,7 +456,7 @@ export default function FinanceModule(props: FinanceModuleProps) {
     loadWorkflow();
     if (['fin-timesheet', 'fin-bcc', 'fin-dashboard', 'fin-calculate', 'fin-payroll-sheet'].includes(activeTab)) loadFinSheet();
     if (['fin-payslips', 'fin-payment', 'fin-payroll-periods', 'fin-signatures'].includes(activeTab)) loadSlips();
-    if (['fin-payroll-periods', 'fin-dashboard', 'fin-calculate'].includes(activeTab)) loadRuns();
+    if (['fin-payroll-periods', 'fin-dashboard', 'fin-calculate', 'fin-payment'].includes(activeTab)) loadRuns();
     if (activeTab === 'fin-calculate') { loadFormula(); if (!isUserEditing()) loadInputs(); }
     if (activeTab === 'fin-payment') loadSlips();
     // KHÔNG gọi onRefreshData (loadAllData 10 API của App) trong realtime nữa;
@@ -512,7 +512,8 @@ export default function FinanceModule(props: FinanceModuleProps) {
       case 'fin-dashboard': loadFinSheet(); loadRuns(); break;
       case 'fin-timesheet': case 'fin-bcc': case 'fin-calculate': case 'fin-payroll-sheet': loadFinSheet(); if (activeTab === 'fin-calculate') { loadFormula(); loadInputs(); loadRuns(); } break;
       case 'fin-payroll-periods': loadRuns(); loadSlips(); break;
-      case 'fin-payslips': case 'fin-payment': case 'fin-signatures': loadSlips(); break;
+      case 'fin-payslips': case 'fin-signatures': loadSlips(); break;
+      case 'fin-payment': loadSlips(); loadRuns(); break;
     }
     if (activeTab === 'fin-payment' || activeTab === 'fin-payslips') loadDriveStatus();
   }, [activeTab, month, loadWorkflow, loadFinSheet, loadRuns, loadSlips, loadFormula, loadInputs, loadDriveStatus, loadColVis]);
@@ -725,7 +726,7 @@ export default function FinanceModule(props: FinanceModuleProps) {
   /** Xuất 3 file PAYMENT lên Drive theo khối kế toán chọn (Cửa hàng / Tổng hợp / toàn công ty). */
   const exportPaymentFile = useCallback(async (batch: string = 'ALL') => {
     const batchLabel = batch === 'STORE' ? 'Khối Cửa hàng' : batch === 'TONG_HOP' ? 'Khối Tổng hợp' : 'toàn công ty';
-    if (!window.confirm(`Xuất 3 file PAYMENT ${batchLabel} ${periodLabel(month)} lên Drive?\n• PAYMENT CHƯA XUẤT PHIẾU LƯƠNG (phiếu chưa gửi NV — để kế toán kiểm tra)\n• PAYMENT CHƯA CHUYỂN KHOẢN\n• PAYMENT ĐÃ THANH TOÁN`)) return;
+    if (!window.confirm(`Xuất 3 file PAYMENT ${batchLabel} ${periodLabel(month)} lên Drive?\n• PAYMENT CHƯA XUẤT PHIẾU LƯƠNG (kỳ đã ĐỐI SOÁT, chưa gửi phiếu NV — để kế toán kiểm tra)\n• PAYMENT CHƯA CHUYỂN KHOẢN\n• PAYMENT ĐÃ THANH TOÁN`)) return;
     try {
       const r: any = await post('/payroll/payment-export', { period: month, batch });
       if (r?.ok) {
@@ -1390,7 +1391,7 @@ export default function FinanceModule(props: FinanceModuleProps) {
           {activeTab === 'fin-payroll-sheet' && <PayrollSheetTab month={month} slips={slips} allEmployees={allEmployees} formatVND={formatVND} stageBadge={stageBadge} cols={colsVisible('fin-payroll-sheet')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-sheet']} />}
           {activeTab === 'fin-payroll-periods' && <PayrollPeriodsTab month={month} runs={runs} runsLoading={runsLoading} loadRuns={loadRuns} slips={slips} allEmployees={allEmployees} formatVND={formatVND} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} payRunAction={payRunAction} onNavigateTab={goTab} inputs={monthInputs} loadInputs={loadInputs} loadSlips={loadSlips} showToast={showToast} financeEditable={isFinance} workflow={workflow} currentUser={currentUser} cols={payrollPeriodsCols} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-periods']} />}
           {activeTab === 'fin-payslips' && <PayslipsTab month={month} slips={slips} slipsLoading={slipsLoading} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} stageBadge={stageBadge} slipQrUrl={slipQrUrl} fastSignLap={fastSignLap} fastSignLapAll={fastSignLapAll} fastSignLapBranch={fastSignLapBranch} publishBranch={publishBranch} publishSlip={publishSlip} returnSlip={returnSlip} returnSlipAll={returnSlipAll} returnSlipBranch={returnSlipBranch} markPaidSlip={markPaidSlip} syncSlipDrive={syncSlipDrive} downloadSlipPdf={downloadSlipPdf} cols={colsVisible('fin-payslips')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payslips']} />}
-          {activeTab === 'fin-payment' && <PaymentTab month={month} slips={slips} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} slipQrUrl={slipQrUrl} markPaidSlip={markPaidSlip} downloadSlipPdf={downloadSlipPdf} exportPaymentFile={exportPaymentFile} readOnly={contentReadOnly} cols={colsVisible('fin-payment')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payment']} />}
+          {activeTab === 'fin-payment' && <PaymentTab month={month} slips={slips} runs={runs} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} slipQrUrl={slipQrUrl} markPaidSlip={markPaidSlip} downloadSlipPdf={downloadSlipPdf} exportPaymentFile={exportPaymentFile} readOnly={contentReadOnly} cols={colsVisible('fin-payment')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payment']} />}
           {activeTab === 'fin-signatures' && <SignatureTemplatesTab currentUser={currentUser} showToast={showToast} />}
           {activeTab === 'fin-rate-adjust' && <RateAdjustTab month={month} currentUser={currentUser} showToast={showToast} cols={colsVisible('fin-rate-adjust')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-rate-adjust']} />}
           {activeTab === 'fin-bank-qr' && <BankQrTab allEmployees={allEmployees} month={month} cols={colsVisible('fin-bank-qr')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-bank-qr']} />}
@@ -3238,7 +3239,7 @@ function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, load
 /* ============================================================================
    8 · THANH TOÁN — CHỈ PHIẾU NV ĐÃ KÝ (CONFIRMED)
    ============================================================================ */
-function PaymentTab({ month, slips, allEmployees, formatVND, loadSlips, slipQrUrl, markPaidSlip, downloadSlipPdf, exportPaymentFile, readOnly = false, cols, onToggleCol, onShowAllCols, colVis, colVisSaving, colDefs }: any) {
+function PaymentTab({ month, slips, runs, allEmployees, formatVND, loadSlips, slipQrUrl, markPaidSlip, downloadSlipPdf, exportPaymentFile, readOnly = false, cols, onToggleCol, onShowAllCols, colVis, colVisSaving, colDefs }: any) {
   const [q, setQ] = useState('');
   const [exportBatch, setExportBatch] = useState<'ALL' | 'STORE' | 'TONG_HOP'>('ALL');
   const show = cols?.show || (() => true);
@@ -3258,11 +3259,19 @@ function PaymentTab({ month, slips, allEmployees, formatVND, loadSlips, slipQrUr
     return count;
   }, [slips, allEmployees]);
   const exportBatchLabel = exportBatch === 'STORE' ? 'Khối Cửa hàng' : exportBatch === 'TONG_HOP' ? 'Khối Tổng hợp' : 'Toàn công ty';
-  /** Phiếu đã tạo nhưng CHƯA GỬI NV (DRAFT/RECONCILED/APPROVED) — file PAYMENT chưa xuất phiếu lương. */
+  /** Phiếu của KỲ LƯƠNG đã ĐỐI SOÁT (RECONCILED) nhưng chưa gửi NV — file PAYMENT chưa xuất phiếu lương.
+   *  "Đối soát" là trạng thái kỳ lương (run), phiếu vẫn DRAFT tới khi bấm Gửi NV. */
   const notIssued = useMemo(() => {
-    const S = new Set(['DRAFT', 'RECONCILED', 'APPROVED']);
-    return (slips || []).filter((s: any) => S.has(String(s?.status || '').toUpperCase()));
-  }, [slips]);
+    const runStatusById = new Map<string, string>();
+    for (const r of runs || []) runStatusById.set(String(r?.run_id || ''), String(r?.status || '').toUpperCase());
+    const ISSUED = new Set(['PUBLISHED', 'CONFIRMED', 'PAID', 'COMPLAINED']);
+    return (slips || []).filter((s: any) => {
+      const st = String(s?.status || '').toUpperCase();
+      if (ISSUED.has(st)) return false;
+      const runSt = runStatusById.get(String(s?.run_id || '')) || '';
+      return runSt === 'RECONCILED' || st === 'RECONCILED';
+    });
+  }, [slips, runs]);
   const groups = useMemo(() => branchGroups(ready, (s: any) => slipBranchId(s, allEmployees)), [ready, allEmployees]);
   const grand = sumCalc(ready);
   const COLS = FIN_COL_HEADER_COUNT('fin-payment', colDefs, cols);
