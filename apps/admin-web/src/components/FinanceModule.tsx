@@ -2030,17 +2030,22 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
                     const cfgBase = Math.max(0, Math.floor(Number(salaryConfigs?.[emp.employee_id]?.base_salary) || 0));
                     const cell = (field: string, width = '100%') => {
                       const manualOverride = field === 'phu_cap' && Number(inp.phu_cap) > 0;
+                      // Dòng nhập tay cũ có thể lưu sẵn phu_cap = 0 (do auto-save một ô
+                      // khác). 0 KHÔNG phải ghi đè — phải coi như trống để hiện gợi ý
+                      // cấu hình, tránh việc ô hiện "0" khiến Kế toán tưởng phụ cấp
+                      // bên tab Cấu hình lương không được áp dụng.
+                      const zeroIsFallback = (field === 'phu_cap' || field === 'luong_cb') && !(Number(inp[field]) > 0);
                       // Ô trống hiển thị gợi ý mờ: LCB/phụ cấp lấy số cấu hình, còn lại "0".
-                      const hint = field === 'phu_cap' && cfgAllowance > 0 ? String(cfgAllowance)
-                        : field === 'luong_cb' && cfgBase > 0 ? String(cfgBase) : '0';
+                      const hint = field === 'phu_cap' && cfgAllowance > 0 ? cfgAllowance.toLocaleString('vi-VN')
+                        : field === 'luong_cb' && cfgBase > 0 ? cfgBase.toLocaleString('vi-VN') : '0';
                       const tip = field === 'phu_cap' && cfgAllowance > 0 ? `Phụ cấp cấu hình: ${cfgAllowance.toLocaleString('vi-VN')}đ — nhập > 0 để ghi đè kỳ này, để trống dùng cấu hình`
                         : field === 'luong_cb' && cfgBase > 0 ? `LCB cấu hình: ${cfgBase.toLocaleString('vi-VN')}đ — nhập > 0 để ghi đè kỳ này, để trống dùng cấu hình`
                           : field === 'dong_phuc' && autoUniform && (inp as any).__autoUniform ? `Tự động từ Hồ Sơ NV: ${autoUniform.qty} áo${autoUniform.sizes ? ` (${autoUniform.sizes})` : ''} — gõ để sửa` : undefined;
                       return (
                         <input type="number" inputMode="numeric"
-                          className={`fin-input fin-manual-cell${manualOverride ? ' is-manual' : ''}`} style={{ width }}
+                          className={`fin-input fin-manual-cell${manualOverride ? ' is-manual' : ''}${zeroIsFallback && hint !== '0' ? ' is-config' : ''}`} style={{ width }}
                           data-mfield={field} data-memp={emp.employee_id}
-                          value={inp[field] ?? ''}
+                          value={zeroIsFallback ? '' : (inp[field] ?? '')}
                           placeholder={hint}
                           title={tip}
                           onKeyDown={(e) => {

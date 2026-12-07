@@ -329,6 +329,8 @@ body.fin-manual-fullscreen aside, body.fin-fs-open aside { display: none !import
   transition: background .12s, border-color .12s, box-shadow .12s;
 }
 .fin-manual-cell::placeholder { color: #c2ccd8; font-weight: 500; }
+/* Gợi ý lấy từ Cấu hình lương (LCB/phụ cấp) — màu xanh để thấy rõ là số sẽ được áp dụng */
+.fin-manual-cell.is-config::placeholder { color: #059669; font-weight: 700; opacity: .8; }
 .fin-manual-cell:hover { border-color: #e2e8f0; background: #fff; }
 .fin-manual-cell:focus { position: relative; z-index: 6; border-color: var(--fin-brand); background: #fff; box-shadow: 0 0 0 3px rgba(232,93,146,.16); }
 .fin-manual-cell.is-manual { border-color: #fcd34d; background: #fffbeb; color: #92400e; }
