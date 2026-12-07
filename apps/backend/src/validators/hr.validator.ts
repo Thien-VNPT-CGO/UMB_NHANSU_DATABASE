@@ -545,6 +545,8 @@ export const payrollCalculateBody = z.object({
   branchScope: z.string().trim().max(32).default('*'),
   /** Đợt tính lương: STORE (Cửa hàng) | TONG_HOP (VP+Xưởng+Sales) | ALL (toàn bộ). */
   batch: z.string().trim().max(20).optional(),
+  /** Chỉ tính lại các nhân viên này (bỏ trống = toàn bộ nhân viên của đợt). */
+  employeeIds: z.array(z.string().trim().min(1).max(64)).min(1).max(2000).optional(),
 });
 
 // Công thức lương 1 kỳ (lưu từ file Excel của Kế toán).

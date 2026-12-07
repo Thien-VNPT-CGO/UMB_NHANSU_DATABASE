@@ -887,32 +887,83 @@ export default function FinanceModule(props: FinanceModuleProps) {
     }
   }, [flushAllPendingInputs, post, month, showToast]);
   /**
+   * Chọn nhân viên cần tính lại. Mở hộp chọn khi bấm "Tính (lại) đợt này";
+   * mặc định tick tất cả, Kế toán có thể bỏ tick người không cần tính.
+   * `employees` là NV thuộc đúng đợt + đã vào làm trong kỳ.
+   */
+  const [recalcTarget, setRecalcTarget] = useState<any>(null);
+  /**
    * Tính lương kỳ (công thức Excel) + tạo/cập nhật phiếu.
    * `batch` = 'STORE' (Khối Cửa hàng) | 'TONG_HOP' (VP + Xưởng + Sales).
-   * Bỏ trống = tính toàn bộ nhân viên (tương thích hành vi cũ).
+   * `employeeIds` = chỉ tính các NV này; bỏ trống = toàn bộ nhân viên của đợt.
    */
-  const runCalculate = useCallback(async (batchArg?: any) => {
+  const executeCalculate = useCallback(async (batchArg?: any, opts?: { employeeIds?: string[] }) => {
     const batch = typeof batchArg === 'string' && isPayrollBatchId(batchArg) ? batchArg : undefined;
     if (!isFinance) {
       showToast?.('Chỉ tài khoản Kế toán (FINANCE) được tính lương. ADMIN chỉ duyệt phiếu lương kỳ.');
       return;
     }
-    const scopeLabel = batch ? payrollBatchLabel(batch) : 'TOÀN BỘ NHÂN VIÊN';
-    if (!window.confirm(`TÍNH LƯƠNG ${periodLabel(month)} — ${scopeLabel} theo CÔNG THỨC EXCEL?\nTỔNG CỘNG = LCB + phụ cấp + giờ công + OT thêm + Bonus; THỰC LÃNH = TỔNG CỘNG − KPI − phạt − ứng − đồng phục.\nChỉ nhân viên thuộc đợt này được tính; đợt còn lại giữ nguyên.`)) return;
+    const employeeIds = Array.isArray(opts?.employeeIds)
+      ? Array.from(new Set(opts!.employeeIds.map(id => String(id || '').trim()).filter(Boolean)))
+      : [];
+    const scopeLabel = employeeIds.length > 0
+      ? `${employeeIds.length} nhân viên đã chọn${batch ? ` — ${payrollBatchLabel(batch)}` : ''}`
+      : (batch ? payrollBatchLabel(batch) : 'TOÀN BỘ NHÂN VIÊN');
+    // Chọn từ hộp thoại đã là bước xác nhận; chỉ hỏi lại khi gọi tính toàn bộ trực tiếp.
+    if (employeeIds.length === 0) {
+      if (!window.confirm(`TÍNH LƯƠNG ${periodLabel(month)} — ${scopeLabel} theo CÔNG THỨC EXCEL?\nTỔNG CỘNG = LCB + phụ cấp + giờ công + OT thêm + Bonus; THỰC LÃNH = TỔNG CỘNG − KPI − phạt − ứng − đồng phục.\nChỉ nhân viên thuộc đợt này được tính; đợt còn lại giữ nguyên.`)) return;
+    }
     setCalcBusy(true);
     try {
       // Flush mọi ô nhập tay đang chờ trước khi tính — nếu không, kỳ lương đọc số cũ.
       await flushAllPendingInputs();
       const payload: any = { branchScope: '*' };
       if (batch) payload.batch = batch;
+      if (employeeIds.length > 0) payload.employeeIds = employeeIds;
       const r: any = await post(`/payroll/${encodeURIComponent(month)}/calculate-formula`, payload, { _timeoutMs: 180000 });
       const res = r?.result ?? r;
-      showToast(`Đã tính ${batch ? payrollBatchLabel(batch) : 'toàn bộ NV'} kỳ ${periodLabel(month)}: ${res?.run?.total_employees ?? '?'} NV — thực lãnh ${formatVND(res?.run?.total_amount || 0)}`);
+      showToast(`Đã tính ${scopeLabel} kỳ ${periodLabel(month)}: ${res?.run?.total_employees ?? (employeeIds.length || '?')} NV — thực lãnh ${formatVND(res?.run?.total_amount || 0)}`);
       await post(`/payroll/period-slips/${encodeURIComponent(month)}/ensure`, { branchScope: '*' }, { _timeoutMs: 180000 }).catch(() => null);
       await Promise.all([loadSlips(), loadRuns(), loadWorkflow()]);
       refreshCurrentTab();
     } catch (e: any) { showToast(e?.message || 'Tính lương thất bại'); } finally { setCalcBusy(false); }
   }, [post, month, showToast, loadSlips, loadRuns, loadWorkflow, refreshCurrentTab, flushAllPendingInputs, isFinance]);
+
+  /** Bấm "Tính (lại) đợt này" → mở hộp chọn nhân viên của đợt. */
+  const runCalculate = useCallback((batchArg?: any) => {
+    const batch = typeof batchArg === 'string' && isPayrollBatchId(batchArg) ? batchArg : undefined;
+    if (!batch) { void executeCalculate(undefined); return; }
+    const periodEnd = `${month}-31`;
+    const employees = (Array.isArray(allEmployees) ? allEmployees : [])
+      .filter((e: any) => employeeInBatch(e?.group, batch))
+      .filter((e: any) => {
+        const start = String(e?.start_date || e?.official_date || '').slice(0, 10);
+        return !start || start <= periodEnd;
+      })
+      .filter((e: any) => !!e?.employee_id)
+      .map((e: any) => ({
+        employee_id: String(e.employee_id),
+        employee_code: String(e.employee_code || ''),
+        full_name: String(e.full_name || e.employee_code || e.employee_id),
+        branch: String(e.default_branch_id || ''),
+      }))
+      .sort((a: any, b: any) => a.full_name.localeCompare(b.full_name, 'vi'));
+    const isRecalc = (Array.isArray(runs) ? runs : []).some((r: any) => {
+      if (String(r?.period || '') !== String(month)) return false;
+      const rb = batchOfRun(r);
+      return rb === batch || rb === 'ALL' || !rb;
+    });
+    setRecalcTarget({ batch, employees, isRecalc });
+    if (!slips || slips.length === 0) void loadSlips();
+  }, [executeCalculate, allEmployees, month, slips, loadSlips, runs]);
+
+  /** Xác nhận trong hộp chọn → chỉ tính đúng các NV đã tick. */
+  const confirmRecalc = useCallback(async (employeeIds: string[]) => {
+    const target = recalcTarget;
+    if (!target) return;
+    setRecalcTarget(null);
+    await executeCalculate(target.batch, { employeeIds });
+  }, [recalcTarget, executeCalculate]);
 
   /** Tính LẦN LƯỢT cả 2 đợt (Cửa hàng → Tổng hợp). Đợt nào lỗi thì báo riêng, đợt kia vẫn chạy. */
   const runCalculateBoth = useCallback(async () => {
@@ -1346,6 +1397,127 @@ export default function FinanceModule(props: FinanceModuleProps) {
           {activeTab === 'office-approvals' && <OfficeApprovalsView currentUser={currentUser} cols={colsVisible('office-approvals')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['office-approvals']} />}
         </main>
       )}
+      {recalcTarget && (
+        <RecalcPickerModal
+          target={recalcTarget}
+          month={month}
+          slips={slips}
+          busy={calcBusy}
+          onClose={() => setRecalcTarget(null)}
+          onConfirm={confirmRecalc}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * Hộp chọn nhân viên cho "Tính (lại) đợt này" — tick NV cần tính lại,
+ * mặc định tick tất cả. NV không tick giữ nguyên phiếu + trạng thái cũ.
+ */
+function RecalcPickerModal({ target, month, slips, busy, onClose, onConfirm }: any) {
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  useEffect(() => {
+    if (!target) return;
+    setQ('');
+    const ids = ((target.employees || []) as any[]).map((e: any) => String(e.employee_id));
+    // Tính lần đầu: tick sẵn tất cả. Tính lại: KHÔNG tick sẵn — buộc Kế toán
+    // chủ động chọn đúng NV, tránh bấm nhầm làm reset trạng thái cả đợt.
+    setPicked(target.isRecalc ? [] : ids);
+  }, [target]);
+  useEffect(() => {
+    if (!target) return;
+    const onKey = (e: any) => { if (e.key === 'Escape' && !busy) onClose?.(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [target, busy, onClose]);
+  if (!target) return null;
+  const slipByEmp = new Map<string, any>(((slips || []) as any[]).map((s: any) => [String(s?.employee_id || ''), s]));
+  const kw = q.trim().toLowerCase();
+  const list = ((target.employees || []) as any[]).filter((e: any) =>
+    !kw || [e.full_name, e.employee_code, branchLabelOf(e.branch)].some((v: any) => String(v || '').toLowerCase().includes(kw)));
+  const pickedSet = new Set(picked);
+  const toggle = (id: string) => setPicked((prev: string[]) => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  const toggleAllVisible = () => {
+    const ids = list.map((e: any) => String(e.employee_id));
+    setPicked((prev: string[]) => {
+      const allOn = ids.length > 0 && ids.every(id => prev.includes(id));
+      if (allOn) return prev.filter(id => !ids.includes(id));
+      return Array.from(new Set([...prev, ...ids]));
+    });
+  };
+  const lockedSelected = picked.filter(id => {
+    const st = String(slipByEmp.get(id)?.status || '').toUpperCase();
+    return ['PUBLISHED', 'CONFIRMED', 'PAID', 'COMPLAINED'].includes(st);
+  });
+  const allVisibleOn = list.length > 0 && list.every((e: any) => pickedSet.has(String(e.employee_id)));
+  return (
+    <div className="fin-recalc-modal" role="dialog" aria-modal="true" aria-label="Chọn nhân viên cần tính lại"
+      onClick={() => { if (!busy) onClose?.(); }}>
+      <div className="fin-recalc-card" onClick={(e) => e.stopPropagation()}>
+        <div className="fin-recalc-head">
+          <div>
+            <div className="fin-recalc-title">{target.isRecalc ? 'Chọn nhân viên cần tính lại' : 'Chọn nhân viên cần tính'}</div>
+            <div className="fin-recalc-sub">
+              {payrollBatchLabel(target.batch)} · kỳ {periodLabel(month)} · tính theo công thức Excel của kỳ. NV không tick sẽ <b>giữ nguyên phiếu + trạng thái cũ</b>.
+            </div>
+          </div>
+          <button type="button" className="fin-btn fin-btn-ghost fin-btn-sm" onClick={() => { if (!busy) onClose?.(); }} aria-label="Đóng">✕</button>
+        </div>
+        <div className="fin-recalc-toolbar">
+          <div style={{ flex: '1 1 220px', minWidth: 180 }}>
+            <SearchBox value={q} onChange={setQ} />
+          </div>
+          <button type="button" className="fin-btn fin-btn-ghost fin-btn-sm" onClick={toggleAllVisible}>
+            {allVisibleOn ? 'Bỏ chọn' : 'Chọn tất cả'} ({list.length})
+          </button>
+          <span className="fin-chip-stat">{picked.length}/{((target.employees || []) as any[]).length} NV đã chọn</span>
+        </div>
+        <div className="fin-recalc-list">
+          {list.length === 0 ? (
+            <div className="fin-empty">Không có nhân viên phù hợp.</div>
+          ) : list.map((e: any) => {
+            const id = String(e.employee_id);
+            const slip = slipByEmp.get(id);
+            const st = String(slip?.status || '').toUpperCase();
+            const stStyle = RUN_STATUS_STYLE[st] || { bg: '#F1F5F9', fg: '#64748B', label: 'Chưa có phiếu' };
+            const on = pickedSet.has(id);
+            return (
+              <label key={id} className={`fin-recalc-row${on ? ' is-picked' : ''}`}>
+                <input type="checkbox" checked={on} onChange={() => toggle(id)} />
+                <span className="fin-recalc-name">
+                  <b>{e.full_name}</b>
+                  <span className="fin-mono">{e.employee_code || id}</span>
+                </span>
+                <span className="fin-recalc-branch">{branchLabelOf(e.branch)}</span>
+                <span className="fin-badge" style={{ color: stStyle.fg, background: stStyle.bg, borderColor: stStyle.fg + '40' }}>
+                  <span className="fin-badge-dot" />{stStyle.label}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        {lockedSelected.length > 0 && (
+          <div className="fin-recalc-warn">
+            ⚠ {lockedSelected.length} phiếu đã phát hành/đã ký/đã chi trả đang được chọn — tính lại sẽ đưa các phiếu này về DRAFT và phải gửi lại cho NV.
+          </div>
+        )}
+        <div className="fin-recalc-foot">
+          <span style={{ fontSize: 10.5, color: 'var(--fin-muted)' }}>
+            {picked.length === 0
+              ? 'Tick nhân viên cần tính — hoặc bấm “Chọn tất cả”.'
+              : `Chỉ ${picked.length} NV được tính lại; các phiếu còn lại của đợt không bị đụng tới.`}
+          </span>
+          <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
+            <button type="button" className="fin-btn fin-btn-ghost fin-btn-sm" disabled={busy} onClick={() => onClose?.()}>Hủy</button>
+            <button type="button" className="fin-btn fin-btn-primary fin-btn-sm" disabled={busy || picked.length === 0}
+              onClick={() => onConfirm?.(picked)}>
+              {busy ? <Loader2 size={13} className="fin-spin" /> : <Calculator size={13} />} {target.isRecalc ? 'Tính lại' : 'Tính'} {picked.length} NV
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1941,14 +2113,14 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <span className="fin-chip-stat">{empN} NV</span>
-                  {run && <span className="fin-chip-stat">{run.total_employees ?? prog?.slipCount ?? 0} phiếu</span>}
-                  {run && <span className="fin-chip-stat">Thực lãnh {formatVND(run.total_amount ?? prog?.totalAmount ?? 0)}</span>}
+                  {run && <span className="fin-chip-stat">{prog?.slipCount ?? run.total_employees ?? 0} phiếu</span>}
+                  {run && <span className="fin-chip-stat">Thực lãnh {formatVND(prog?.totalAmount ?? run.total_amount ?? 0)}</span>}
                   {run && <span className="fin-chip-stat">{fmtDateTime(run.created_at)}</span>}
                   {!run && prog?.required && <span className="fin-chip-stat" style={{ borderColor: '#fcd34d', background: '#fffbeb', color: '#92400e' }}>Cần tính đợt này</span>}
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <button type="button" className="fin-btn fin-btn-primary fin-btn-sm" disabled={calcBusy || empN === 0} onClick={() => runCalculate(b.id)}
-                    title={empN === 0 ? `Không có nhân viên thuộc ${b.label} — không cần tính đợt này` : `Chỉ tính nhân viên ${b.label.toLowerCase()} (đợt ${b.order})`}>
+                    title={empN === 0 ? `Không có nhân viên thuộc ${b.label} — không cần tính đợt này` : `Mở hộp chọn: chỉ tính lại nhân viên được tick — NV không tick giữ nguyên phiếu + trạng thái`}>
                     {calcBusy ? <Loader2 size={13} className="fin-spin" /> : <Calculator size={13} />} {run ? 'Tính lại đợt này' : 'Tính đợt này'}
                   </button>
                   {run && <span className="fin-mono" style={{ fontSize: 10, color: 'var(--fin-muted)' }}>{run.run_id}</span>}
@@ -2534,7 +2706,7 @@ function PayrollPeriodsTab({ month, runs, runsLoading, loadRuns, slips, allEmplo
                     : <span className="fin-badge" style={{ color: '#92400e', background: '#FEF3C7', borderColor: '#FCD34D66' }}><span className="fin-badge-dot" />Chưa tính</span>}
                   {financeEditable && (
                     <button type="button" className="fin-btn fin-btn-primary fin-btn-sm" disabled={calcBusy || empN === 0}
-                      onClick={() => runCalculate(def.id)} title={`Chỉ tính nhân viên ${def.label.toLowerCase()} — không đụng đợt còn lại`}>
+                      onClick={() => runCalculate(def.id)} title={`Mở hộp chọn: chỉ tính lại NV được tick — NV không tick giữ nguyên phiếu + trạng thái`}>
                       {calcBusy ? <Loader2 size={12} className="fin-spin" /> : <Calculator size={12} />} {run ? 'Tính lại đợt này' : 'Tính đợt này'}
                     </button>
                   )}

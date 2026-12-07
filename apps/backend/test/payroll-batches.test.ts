@@ -143,6 +143,57 @@ test('tính lại 1 đợt: kỳ mới của đợt đó thay kỳ cũ, đợt k
   assert.deepEqual(mergedBatches, ['STORE', 'TONG_HOP']);
 });
 
+test('tính lại chỉ NV được chọn: phiếu NV khác giữ nguyên số liệu + trạng thái', async () => {
+  const state = makeState();
+  const svc: any = new PayrollService(makeRepo(state) as any);
+
+  const store = await calc(svc, '2026-11', 'STORE');
+  const tongHop = await calc(svc, '2026-11', 'TONG_HOP');
+  // Cả 2 phiếu đã được phát hành trước khi Kế toán tính lại 1 NV.
+  const e1Slip = state.slips.find((s: any) => s.employee_id === 'E1' && s.run_id === store.run.run_id);
+  const e2Slip = state.slips.find((s: any) => s.employee_id === 'E2' && s.run_id === tongHop.run.run_id);
+  e1Slip.status = 'PUBLISHED';
+  e2Slip.status = 'PUBLISHED';
+  const e2Snapshot = { ...e2Slip };
+
+  const res: any = await svc.calculateFormulaPayroll('2026-11', '*', 'FIN_001', {
+    batch: 'STORE',
+    employeeIds: ['E1'],
+  });
+  const inner = res?.result ?? res;
+  assert.equal(inner.items.length, 1);
+  assert.equal(inner.items[0].employee_id, 'E1');
+  assert.equal(inner.items[0].status, 'DRAFT');
+  // NV không chọn (E2) không bị tạo phiếu mới, giữ nguyên từng trường + trạng thái.
+  assert.deepEqual({ ...state.slips.find((s: any) => s.item_id === e2Slip.item_id) }, e2Snapshot);
+  assert.equal(state.slips.filter((s: any) => s.employee_id === 'E2').length, 1);
+
+  // Bản xem kỳ: E1 = phiếu mới DRAFT, E2 = phiếu cũ PUBLISHED.
+  const merged: any = await svc.getPeriodSlips('2026-11');
+  const m1 = merged.slips.find((s: any) => s.employee_id === 'E1');
+  const m2 = merged.slips.find((s: any) => s.employee_id === 'E2');
+  assert.equal(m1.status, 'DRAFT');
+  assert.equal(m1.run_id, inner.run.run_id);
+  assert.equal(m2.status, 'PUBLISHED');
+  assert.equal(m2.run_id, tongHop.run.run_id);
+  assert.equal(merged.slips.length, 2);
+});
+
+test('tính lại chỉ NV được chọn: chặn chọn NV ngoài đợt / mã không tồn tại', async () => {
+  const state = makeState();
+  const svc: any = new PayrollService(makeRepo(state) as any);
+
+  await assert.rejects(
+    () => svc.calculateFormulaPayroll('2026-11', '*', 'FIN_001', { batch: 'STORE', employeeIds: ['E2'] }),
+    /EMPLOYEE_NOT_IN_BATCH/,
+  );
+  await assert.rejects(
+    () => svc.calculateFormulaPayroll('2026-11', '*', 'FIN_001', { batch: 'STORE', employeeIds: ['E_NOT_EXIST'] }),
+    /EMPLOYEE_NOT_IN_BATCH/,
+  );
+  assert.equal(state.runs.length, 0);
+});
+
 test('workflow: báo đúng đợt đã tính / còn thiếu, đợt đã tính vẫn đối soát được', async () => {
   const state = makeState();
   const svc: any = new PayrollService(makeRepo(state) as any);

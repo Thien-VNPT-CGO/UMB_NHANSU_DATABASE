@@ -8124,12 +8124,17 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
 
   // Tính lương theo công thức Excel cho 1 ĐỢT của kỳ (Finance).
   // body.batch: 'STORE' (Cửa hàng) | 'TONG_HOP' (VP+Xưởng+Sales) | 'ALL'/bỏ trống.
+  // body.employeeIds: chỉ tính các NV này; bỏ trống = toàn bộ NV của đợt.
+  // NV không được chọn giữ nguyên phiếu + trạng thái cũ (không cần phát hành lại cả đợt).
   app.post('/payroll/:period/calculate-formula', authMiddleware, requireRole(['ADMIN', 'FINANCE']), validate({ params: payrollPeriodParams, body: payrollCalculateBody }), async (req: AuthenticatedRequest, res) => {
     try {
       await guardFinanceStep(req, req.params.period, CALC_STEPS, 'Tính lương');
       const branchScope = req.body.branchScope || '*';
       const batch = String((req.body as any).batch || '').trim() || undefined;
-      const result = await payrollService.calculateFormulaPayroll(req.params.period, branchScope, req.user!.id, { batch });
+      const employeeIds = Array.isArray((req.body as any).employeeIds)
+        ? ((req.body as any).employeeIds as string[])
+        : undefined;
+      const result = await payrollService.calculateFormulaPayroll(req.params.period, branchScope, req.user!.id, { batch, employeeIds });
       broadcastUpdate('payroll', { action: 'calculate', period: req.params.period, batch });
       res.json(result);
     } catch (err: any) {

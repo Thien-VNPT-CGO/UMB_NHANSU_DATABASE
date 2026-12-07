@@ -1381,12 +1381,21 @@ export class PayrollService {
     period: string,
     branchScope = '*',
     creatorId: string,
-    opts?: { batch?: PayrollBatchScope | string | null },
+    opts?: { batch?: PayrollBatchScope | string | null; employeeIds?: string[] | null },
   ) {
     const requestedBatch = String(opts?.batch || '').trim().toUpperCase();
     const batch: PayrollBatchScope = requestedBatch === 'ALL' || !requestedBatch
       ? 'ALL'
       : (normalizePayrollBatch(requestedBatch) || 'ALL');
+    // Danh sách NV được chọn để tính lại (rỗng/bỏ trống = tính toàn bộ đợt).
+    // Chỉ tính đúng những NV này; phiếu của NV không chọn giữ nguyên số liệu +
+    // trạng thái (DRAFT/APPROVED/PUBLISHED/PAID) — tránh phải phát hành lại cả đợt.
+    const selectedEmployeeIds = Array.from(new Set(
+      (Array.isArray(opts?.employeeIds) ? opts!.employeeIds : [])
+        .map((id: any) => String(id || '').trim())
+        .filter(Boolean),
+    ));
+    const selectedSet = selectedEmployeeIds.length > 0 ? new Set(selectedEmployeeIds) : null;
     const batchTag = batch === 'ALL' ? 'ALL' : batch;
     const runId = `PAY_${period.replace('-', '_')}_${batchTag}_${Date.now()}`;
     return singleWriterQueue.enqueue({
@@ -1407,10 +1416,25 @@ export class PayrollService {
           return !start || start <= toDate;
         };
         // Lọc theo ĐỢT: chỉ những NV thuộc khối của đợt này được tính.
-        const employees = (batch === 'ALL'
+        const batchEmployees = batch === 'ALL'
           ? (allEmployees || [])
-          : (allEmployees || []).filter((emp: any) => employeeInBatch((emp as any)?.group, batch)))
-          .filter(employedInPeriod);
+          : (allEmployees || []).filter((emp: any) => employeeInBatch((emp as any)?.group, batch));
+        // Chặn chọn nhầm NV không thuộc đợt (UI chỉ cho chọn trong đợt, nhưng
+        // API vẫn phải kiểm tra để không âm thầm bỏ qua nhân viên đã chọn).
+        if (selectedSet) {
+          const batchIds = new Set(batchEmployees.map((emp: any) => String((emp as any)?.employee_id || '')));
+          const outside = selectedEmployeeIds.filter(id => !batchIds.has(id));
+          if (outside.length > 0) {
+            throw new Error(`EMPLOYEE_NOT_IN_BATCH: ${outside.join(', ')} không thuộc ${batch === 'STORE' ? 'Khối Cửa hàng' : 'đợt đang chọn'} — chỉ chọn nhân viên trong đợt!`);
+          }
+        }
+        let employees = batchEmployees.filter(employedInPeriod);
+        if (selectedSet) {
+          employees = employees.filter((emp: any) => selectedSet.has(String((emp as any)?.employee_id || '')));
+          if (employees.length === 0) {
+            throw new Error('EMPTY_SELECTION: không có nhân viên nào trong danh sách chọn đủ điều kiện tính lương kỳ này (chưa vào làm hoặc đã nghỉ trước kỳ)!');
+          }
+        }
         if (batch !== 'ALL' && employees.length === 0) {
           throw new Error(`EMPTY_BATCH: không có nhân viên nào thuộc ${batch === 'STORE' ? 'Khối Cửa hàng' : 'Khối Tổng hợp (Văn phòng + Xưởng + Sales)'} — kiểm tra lại khối nhân sự trước khi tính!`);
         }

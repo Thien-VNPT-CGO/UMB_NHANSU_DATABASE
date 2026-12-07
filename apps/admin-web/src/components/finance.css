@@ -281,6 +281,25 @@
 .fin-qr-modal { position: fixed; inset: 0; z-index: 9999; background: rgba(15,23,42,.6); display: flex; align-items: center; justify-content: center; padding: 16px; }
 .fin-qr-modal-card { background: #fff; border-radius: 16px; padding: 20px; max-width: 340px; width: 100%; text-align: center; box-shadow: 0 25px 50px -12px rgba(0,0,0,.35); }
 
+/* Modal chọn NV tính lại đợt lương */
+.fin-recalc-modal { position: fixed; inset: 0; z-index: 9999; background: rgba(15,23,42,.56); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.fin-recalc-card { background: #fff; border-radius: 16px; width: 100%; max-width: 720px; max-height: min(86vh, 760px); display: flex; flex-direction: column; box-shadow: 0 25px 50px -12px rgba(0,0,0,.35); overflow: hidden; }
+.fin-recalc-head { display: flex; align-items: flex-start; gap: 12px; padding: 16px 18px 12px; border-bottom: 1px solid #f1f5f9; }
+.fin-recalc-title { font-size: 15px; font-weight: 900; color: var(--fin-ink); letter-spacing: .2px; }
+.fin-recalc-sub { margin-top: 3px; font-size: 11px; color: var(--fin-muted); line-height: 1.5; }
+.fin-recalc-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 18px; border-bottom: 1px solid #f1f5f9; background: #fafbfc; }
+.fin-recalc-list { flex: 1; overflow-y: auto; padding: 8px 10px; min-height: 120px; }
+.fin-recalc-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px; border: 1px solid transparent; cursor: pointer; font-size: 12px; }
+.fin-recalc-row:hover { background: #f8fafc; }
+.fin-recalc-row.is-picked { background: var(--fin-brand-soft); border-color: var(--fin-brand-line); }
+.fin-recalc-row input { width: 15px; height: 15px; accent-color: var(--fin-brand); flex: 0 0 auto; }
+.fin-recalc-name { display: flex; flex-direction: column; gap: 1px; flex: 1 1 190px; min-width: 0; }
+.fin-recalc-name b { font-size: 12px; color: var(--fin-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fin-recalc-name .fin-mono { font-size: 10px; color: var(--fin-muted); }
+.fin-recalc-branch { flex: 0 1 150px; font-size: 10.5px; color: var(--fin-muted); }
+.fin-recalc-warn { margin: 0 18px 6px; padding: 8px 10px; border-radius: 9px; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; font-size: 10.5px; line-height: 1.5; }
+.fin-recalc-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 18px; border-top: 1px solid #f1f5f9; background: #fff; }
+
 /* filter pills (fin-payslips stage filter) */
 .fin-pill { padding: 5px 12px; border-radius: 999px; border: 1.5px solid #e2e8f0; background: #fff; font-size: 10px; font-weight: 800; color: #64748b; cursor: pointer; transition: all .15s; }
 .fin-pill:hover { border-color: var(--fin-brand); color: var(--fin-brand-dark); }
