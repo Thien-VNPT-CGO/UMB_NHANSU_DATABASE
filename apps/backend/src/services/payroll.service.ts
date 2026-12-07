@@ -1681,6 +1681,121 @@ export class PayrollService {
     return { run, slips: await this.attachInputNotes(this.latestSlipsPerPeriod(slips)) };
   }
 
+  /**
+   * KHÔI PHỤC TRẠNG THÁI ĐÃ GỬI sau khi lỡ "tính lại cả đợt" (bản cũ):
+   * tính lại tạo phiếu DRAFT mới cho MỌI NV của đợt, làm mất trạng thái
+   * PUBLISHED/CONFIRMED/PAID + chữ ký của những NV không cần tính lại.
+   *
+   * Hàm này tìm phiếu GẦN NHẤT TRƯỚC run hiện tại (cùng kỳ, cùng NV) đang ở
+   * trạng thái đã gửi rồi chép lại toàn bộ nội dung (số liệu, chữ ký, mốc
+   * gửi/xác nhận...) lên phiếu mới — KHÔNG gửi thông báo cho nhân viên.
+   * Mặc định bỏ qua phiếu không còn DRAFT (VD NV vừa được tính lại + ký lại)
+   * và các NV trong `excludeEmployeeIds`.
+   */
+  async restoreSentSlips(
+    period: string,
+    opts?: { batch?: string | null; runId?: string | null; excludeEmployeeIds?: string[] | null; dryRun?: boolean },
+  ) {
+    const cleanPeriod = String(period || '').trim();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanPeriod)) throw new Error('INVALID_PERIOD');
+    const requestedBatch = String(opts?.batch || '').trim().toUpperCase();
+    const batch = requestedBatch === 'ALL' || !requestedBatch
+      ? 'ALL'
+      : (normalizePayrollBatch(requestedBatch) || 'ALL');
+    const exclude = new Set(
+      (Array.isArray(opts?.excludeEmployeeIds) ? opts!.excludeEmployeeIds : [])
+        .map(x => String(x || '').trim())
+        .filter(Boolean),
+    );
+    const allRuns = (await this.repo.listPayrollRuns().catch(() => [] as any[])) || [];
+    const periodRuns = allRuns
+      .filter((r: any) => normalizePeriodValue(r?.period) === cleanPeriod)
+      .sort((a: any, b: any) => this.runRecency(b) - this.runRecency(a));
+    if (periodRuns.length === 0) throw new Error('PAYROLL_RUN_NOT_FOUND');
+
+    const requestedRunId = String(opts?.runId || '').trim();
+    const targetRun = requestedRunId
+      ? periodRuns.find((r: any) => String(r?.run_id || '') === requestedRunId)
+      : periodRuns.find((r: any) => batch === 'ALL'
+        || String(batchOfRun(r) || 'ALL') === batch
+        || String(batchOfRun(r) || 'ALL') === 'ALL');
+    if (!targetRun) throw new Error('PAYROLL_RUN_NOT_FOUND');
+    const targetRecency = this.runRecency(targetRun);
+    const targetSlips = (await this.repo.getPayslipsByRunId(String(targetRun.run_id)).catch(() => [] as any[])) || [];
+    if (targetSlips.length === 0) throw new Error('PAYSLIP_NOT_FOUND');
+
+    const SENT = new Set(['PUBLISHED', 'CONFIRMED', 'PAID', 'COMPLAINED']);
+    // Nguồn = phiếu của chính NV đó ở run CŨ HƠN, trạng thái đã gửi, mới nhất.
+    const sourceByEmp = new Map<string, any>();
+    for (const r of periodRuns) {
+      if (String(r?.run_id || '') === String(targetRun.run_id)) continue;
+      if (!(this.runRecency(r) < targetRecency)) continue;
+      const ss = (await this.repo.getPayslipsByRunId(String(r.run_id)).catch(() => [] as any[])) || [];
+      for (const s of ss) {
+        const emp = String((s as any)?.employee_id || '');
+        if (!emp || sourceByEmp.has(emp)) continue;
+        if (!SENT.has(String((s as any)?.status || '').toUpperCase())) continue;
+        sourceByEmp.set(emp, s);
+      }
+    }
+
+    // Giữ nguyên danh tính phiếu mới (item_id/run_id/kỳ/NV); chỉ chép nội dung.
+    const IDENTITY = new Set([
+      'item_id', 'run_id', 'period', 'employee_id', 'employee_code', 'full_name',
+      'created_at', 'updated_at', 'version',
+    ]);
+    const dryRun = !!opts?.dryRun;
+    const restored: any[] = [];
+    const skipped: any[] = [];
+    for (const slip of targetSlips) {
+      const itemId = String((slip as any)?.item_id || '');
+      const emp = String((slip as any)?.employee_id || '');
+      if (!itemId || !emp) continue;
+      if (exclude.has(emp)) {
+        skipped.push({ itemId, employeeId: emp, employeeCode: (slip as any)?.employee_code, reason: 'EXCLUDED' });
+        continue;
+      }
+      const targetStatus = String((slip as any)?.status || '').toUpperCase();
+      if (targetStatus !== 'DRAFT') {
+        skipped.push({ itemId, employeeId: emp, employeeCode: (slip as any)?.employee_code, reason: `TARGET_${targetStatus}` });
+        continue;
+      }
+      const src = sourceByEmp.get(emp);
+      if (!src) {
+        skipped.push({ itemId, employeeId: emp, employeeCode: (slip as any)?.employee_code, reason: 'NO_SENT_SOURCE' });
+        continue;
+      }
+      const patch: any = {};
+      for (const [k, v] of Object.entries(src as any)) {
+        if (!IDENTITY.has(k)) patch[k] = v;
+      }
+      if (!dryRun) await this.repo.updatePayslip(itemId, patch);
+      restored.push({
+        itemId,
+        employeeId: emp,
+        employeeCode: (slip as any)?.employee_code,
+        fullName: (slip as any)?.full_name,
+        fromStatus: (src as any)?.status,
+        restoredStatus: patch?.status,
+        runId: (targetRun as any).run_id,
+      });
+    }
+
+    if (!dryRun && restored.length > 0) {
+      this.notifySlipsChanged('restore-sent-slips', { period: cleanPeriod, runId: (targetRun as any).run_id, restored: restored.length });
+    }
+    return {
+      period: cleanPeriod,
+      batch,
+      runId: String((targetRun as any).run_id),
+      dryRun,
+      restoredCount: restored.length,
+      skippedCount: skipped.length,
+      restored,
+      skipped,
+    };
+  }
+
   async reconcileRun(runId: string, actorId: string) {
     return singleWriterQueue.enqueue({
       entityType: 'KY_LUONG',

@@ -8142,6 +8142,29 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     }
   });
 
+  // Khôi phục trạng thái "đã gửi" cho phiếu bị tính lại cả đợt (bản cũ tạo
+  // phiếu DRAFT mới cho mọi NV). Chép lại nội dung/chữ ký/trạng thái từ phiếu
+  // gần nhất đã gửi — KHÔNG gửi thông báo cho NV. Mặc định chạy thật.
+  // body: { period, batch?, runId?, excludeEmployeeIds?: string[], dryRun?: boolean }
+  app.post('/admin/payroll/restore-sent-slips', authMiddleware, requireRole(['ADMIN']), async (req: AuthenticatedRequest, res) => {
+    try {
+      const period = String((req.body as any)?.period || '').trim();
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return res.status(400).json({ error: 'INVALID_PERIOD' });
+      const result = await payrollService.restoreSentSlips(period, {
+        batch: (req.body as any)?.batch,
+        runId: (req.body as any)?.runId,
+        excludeEmployeeIds: (req.body as any)?.excludeEmployeeIds,
+        dryRun: !!(req.body as any)?.dryRun,
+      });
+      if (!result.dryRun && result.restoredCount > 0) {
+        broadcastUpdate('payroll', { action: 'restore-sent-slips', period, runId: result.runId });
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   // Rà soát + cập nhật đầy đủ 1 kỳ (bù mốc chính thức thiếu + tính lại lương
   // công thức + đảm bảo phiếu kỳ): dùng khi kiểm tra từ 01/10 đến hiện tại.
   app.post('/payroll/:period/backfill', authMiddleware, requireRole(['ADMIN', 'FINANCE']), validate({ params: payrollPeriodParams, body: payrollCalculateBody }), async (req: AuthenticatedRequest, res) => {

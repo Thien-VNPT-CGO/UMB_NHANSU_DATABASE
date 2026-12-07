@@ -44,6 +44,13 @@ function makeRepo(state: any) {
     },
     listPayrollRuns: async () => state.runs,
     getPayslipsByRunId: async (runId: string) => state.slips.filter((s: any) => s.run_id === runId),
+    getPayslipById: async (itemId: string) => state.slips.find((s: any) => s.item_id === itemId) || null,
+    updatePayslip: async (itemId: string, updates: any) => {
+      const slip = state.slips.find((s: any) => s.item_id === itemId);
+      if (!slip) throw new Error('PAYSLIP_NOT_FOUND');
+      Object.assign(slip, updates, { updated_at: new Date().toISOString() });
+      return { ...slip };
+    },
     getSystemSettings: async () => ({}),
   };
   return repo;
@@ -192,6 +199,60 @@ test('tính lại chỉ NV được chọn: chặn chọn NV ngoài đợt / mã
     /EMPLOYEE_NOT_IN_BATCH/,
   );
   assert.equal(state.runs.length, 0);
+});
+
+test('khôi phục trạng thái đã gửi: chỉ chép lại phiếu cũ, không gửi thông báo', async () => {
+  const emp3 = { ...EMP_STORE, employee_id: 'E3', employee_code: 'NV03', full_name: 'NV Cửa hàng 2' };
+  const state = makeState([EMP_STORE, emp3]);
+  const svc: any = new PayrollService(makeRepo(state) as any);
+
+  const first = await calc(svc, '2026-11', 'STORE');
+  const e1 = state.slips.find((s: any) => s.employee_id === 'E1' && s.run_id === first.run.run_id);
+  const e3 = state.slips.find((s: any) => s.employee_id === 'E3' && s.run_id === first.run.run_id);
+  // Trước khi lỡ tính lại cả đợt: E1 đã gửi, E3 đã được NV xác nhận.
+  Object.assign(e1, {
+    status: 'PUBLISHED',
+    slip_published_at: '2026-12-07T06:19:24.317Z',
+    sign_lap: { name: 'Kế toán viên', img: 'x', at: '2026-12-07T06:19:24.317Z' },
+    sign_giamdoc: { name: 'Giám đốc', img: 'y', at: '2026-12-07T06:19:24.317Z' },
+  });
+  Object.assign(e3, {
+    status: 'CONFIRMED',
+    slip_published_at: '2026-12-07T06:19:24.317Z',
+    slip_confirmed_at: '2026-12-07T08:08:09.023Z',
+    sign_nhanvien: { name: 'NV Cửa hàng 2', img: 'z', at: '2026-12-07T08:08:09.023Z' },
+  });
+  const e1Source = { ...e1 };
+
+  // Chờ 5ms để run_id epoch-ms của lần tính lại khác lần đầu.
+  await new Promise(r => setTimeout(r, 5));
+  const second = await calc(svc, '2026-11', 'STORE');
+  assert.equal(second.items.every((s: any) => s.status === 'DRAFT'), true);
+
+  // dryRun: báo sẽ khôi phục nhưng KHÔNG ghi.
+  const dry: any = await svc.restoreSentSlips('2026-11', { batch: 'STORE', dryRun: true });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.restoredCount, 2);
+  assert.equal(state.slips.find((s: any) => s.employee_id === 'E1' && s.run_id === second.run.run_id).status, 'DRAFT');
+
+  const res: any = await svc.restoreSentSlips('2026-11', { batch: 'STORE', excludeEmployeeIds: ['E3'] });
+  assert.equal(res.runId, second.run.run_id);
+  assert.equal(res.restoredCount, 1);
+  assert.equal(res.skipped.length, 1);
+
+  const t1 = state.slips.find((s: any) => s.employee_id === 'E1' && s.run_id === second.run.run_id);
+  const t3 = state.slips.find((s: any) => s.employee_id === 'E3' && s.run_id === second.run.run_id);
+  // Phiếu mới của E1 được khôi phục đúng trạng thái + chữ ký + mốc gửi cũ.
+  assert.equal(t1.status, 'PUBLISHED');
+  assert.equal(t1.slip_published_at, e1Source.slip_published_at);
+  assert.deepEqual(t1.sign_lap, e1Source.sign_lap);
+  assert.deepEqual(t1.sign_giamdoc, e1Source.sign_giamdoc);
+  // Vẫn là phiếu của run MỚI (không đổi item_id/run_id), không sinh phiếu mới.
+  assert.equal(t1.run_id, second.run.run_id);
+  assert.equal(state.runs.length, 2);
+  assert.equal(state.slips.length, 4);
+  // NV bị loại trừ (VD vừa được tính lại riêng) giữ nguyên DRAFT.
+  assert.equal(t3.status, 'DRAFT');
 });
 
 test('workflow: báo đúng đợt đã tính / còn thiếu, đợt đã tính vẫn đối soát được', async () => {
