@@ -722,15 +722,17 @@ export default function FinanceModule(props: FinanceModuleProps) {
     } catch (e: any) { setLastSync(null); showToast('Lỗi Drive: ' + (e?.message || '')); }
   }, [post, driveConfigured, month, showToast, loadDriveStatus, refreshCurrentTab, calendarLabel]);
   const syncSlipDrive = useCallback(async (itemId: string) => { try { const r = await post(`/payroll/slips/${encodeURIComponent(itemId)}/drive-sync`, {}); showToast(r?.ok ? 'Đã đồng bộ PDF phiếu lên Drive' : 'Lỗi: ' + (r?.error || '')); refreshCurrentTab(); } catch (e: any) { showToast('Lỗi: ' + (e?.message || '')); } }, [post, showToast, refreshCurrentTab]);
-  /** Xuất 2 file PAYMENT lên Drive theo khối kế toán chọn (Cửa hàng / Tổng hợp / toàn công ty). */
+  /** Xuất 3 file PAYMENT lên Drive theo khối kế toán chọn (Cửa hàng / Tổng hợp / toàn công ty). */
   const exportPaymentFile = useCallback(async (batch: string = 'ALL') => {
     const batchLabel = batch === 'STORE' ? 'Khối Cửa hàng' : batch === 'TONG_HOP' ? 'Khối Tổng hợp' : 'toàn công ty';
-    if (!window.confirm(`Xuất 2 file PAYMENT ${batchLabel} ${periodLabel(month)} lên Drive? (1 file CHƯA CHUYỂN KHOẢN + 1 file ĐÃ THANH TOÁN)`)) return;
+    if (!window.confirm(`Xuất 3 file PAYMENT ${batchLabel} ${periodLabel(month)} lên Drive?\n• PAYMENT CHƯA XUẤT PHIẾU LƯƠNG (phiếu chưa gửi NV — để kế toán kiểm tra)\n• PAYMENT CHƯA CHUYỂN KHOẢN\n• PAYMENT ĐÃ THANH TOÁN`)) return;
     try {
       const r: any = await post('/payroll/payment-export', { period: month, batch });
       if (r?.ok) {
-        showToast(`Đã xuất PAYMENT ${batchLabel}: ${r?.count || 0} phiếu (2 file) lên Drive`);
-        if (Array.isArray(r?.files)) r.files.forEach((f: any, i: number) => { if (f?.link && i < 2) window.open(f.link, '_blank'); });
+        const fileCount = Array.isArray(r?.files) ? r.files.length : 3;
+        const unpublished = Number(r?.unpublishedCount) || 0;
+        showToast(`Đã xuất PAYMENT ${batchLabel}: ${r?.count || 0} phiếu chuyển khoản + ${unpublished} phiếu chưa xuất phiếu lương (${fileCount} file) lên Drive`);
+        if (Array.isArray(r?.files)) r.files.forEach((f: any, i: number) => { if (f?.link && i < fileCount) window.open(f.link, '_blank'); });
         else if (r?.link) window.open(r.link, '_blank');
       } else {
         showToast('Xuất file lỗi: ' + (r?.error || 'không rõ'));
@@ -3256,6 +3258,11 @@ function PaymentTab({ month, slips, allEmployees, formatVND, loadSlips, slipQrUr
     return count;
   }, [slips, allEmployees]);
   const exportBatchLabel = exportBatch === 'STORE' ? 'Khối Cửa hàng' : exportBatch === 'TONG_HOP' ? 'Khối Tổng hợp' : 'Toàn công ty';
+  /** Phiếu đã tạo nhưng CHƯA GỬI NV (DRAFT/RECONCILED/APPROVED) — file PAYMENT chưa xuất phiếu lương. */
+  const notIssued = useMemo(() => {
+    const S = new Set(['DRAFT', 'RECONCILED', 'APPROVED']);
+    return (slips || []).filter((s: any) => S.has(String(s?.status || '').toUpperCase()));
+  }, [slips]);
   const groups = useMemo(() => branchGroups(ready, (s: any) => slipBranchId(s, allEmployees)), [ready, allEmployees]);
   const grand = sumCalc(ready);
   const COLS = FIN_COL_HEADER_COUNT('fin-payment', colDefs, cols);
@@ -3280,7 +3287,7 @@ function PaymentTab({ month, slips, allEmployees, formatVND, loadSlips, slipQrUr
             {opt.label} <span style={{ opacity: .7 }}>({batchCounts[opt.id]})</span>
           </button>
         ))}
-        <button type="button" className="fin-btn fin-btn-primary fin-btn-sm" onClick={() => exportPaymentFile(exportBatch)} title={`Xuất file PAYMENT Excel đủ cột cho ${exportBatchLabel}, phân theo từng chi nhánh (tổng hợp + 1 sheet/CN) và tự đẩy lên Drive`}>
+        <button type="button" className="fin-btn fin-btn-primary fin-btn-sm" onClick={() => exportPaymentFile(exportBatch)} title={`Xuất 3 file PAYMENT Excel đủ cột cho ${exportBatchLabel} lên Drive: CHƯA XUẤT PHIẾU LƯƠNG + CHƯA CHUYỂN KHOẢN + ĐÃ THANH TOÁN (phân theo từng chi nhánh: tổng hợp + 1 sheet/CN)`}>
           <FileDown size={13} /> Xuất Payment {exportBatch === 'ALL' ? '' : `(${exportBatchLabel})`} → Drive
         </button>
       </TabHead>
@@ -3288,6 +3295,7 @@ function PaymentTab({ month, slips, allEmployees, formatVND, loadSlips, slipQrUr
       <div className="fin-kpi-grid">
         <Kpi icon={<CreditCard size={18} />} tone="amber" label="Phiếu chờ CK" value={String(ready.length)} sub="Đã đủ 3 chữ ký" />
         <Kpi icon={<Banknote size={18} />} label="Tổng cần chuyển" value={formatVND(grand.thuc)} sub="Theo thực lãnh" />
+        <Kpi icon={<FileDown size={18} />} tone="violet" label="Chưa xuất phiếu lương" value={String(notIssued.length)} sub={notIssued.length ? `${formatVND(notIssued.reduce((a: number, s: any) => a + (Number(s?.thuc_lanh ?? s?.net_pay) || 0), 0))} — kiểm tra trước khi CK` : 'Đã gửi đủ phiếu cho NV'} />
       </div>
 
       <div className="fin-card">

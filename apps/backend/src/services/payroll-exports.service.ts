@@ -567,17 +567,41 @@ export async function buildKyLuongXlsx(period: string, runs: any[]): Promise<Buf
 
 /* ============================================================
    PAYMENT EXPORT — đủ cột, phân theo từng chi nhánh.
-   Xuât 2 file: CHƯA CHUYỂN KHOẢN (CONFIRMED) + ĐÃ THÀNH TOÁN (PAID).
+   Xuất 3 file: CHƯA XUẤT PHIẾU LƯƠNG (DRAFT/RECONCILED/APPROVED)
+   + CHƯA CHUYỂN KHOẢN (CONFIRMED) + ĐÃ THÀNH TOÁN (PAID).
    ============================================================ */
-export async function buildPaymentExportXlsx(period: string, slips: any[], empMap: Map<string, any>, statusFilter?: 'CONFIRMED' | 'PAID', blockLabel?: string): Promise<Buffer> {
-  const all = (slips || []).filter(s => statusFilter
-    ? String(s?.status || '').toUpperCase() === statusFilter
-    : ['CONFIRMED', 'PAID'].includes(String(s?.status || '').toUpperCase()));
+/** Trạng thái "chưa xuất phiếu lương": phiếu đã tạo ở kỳ nhưng chưa gửi NV (chưa PUBLISHED). */
+const PAYMENT_UNPUBLISHED_STATUSES = new Set(['DRAFT', 'RECONCILED', 'APPROVED']);
+/** Nhãn tiếng Việt cho cột TRẠNG THÁI — kế toán đọc trực tiếp trên file. */
+const SLIP_STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Nháp — chưa gửi NV',
+  RECONCILED: 'Đã đối soát — chưa gửi NV',
+  APPROVED: 'GĐ đã duyệt — chưa gửi NV',
+  PUBLISHED: 'Đã gửi NV — chờ ký',
+  COMPLAINED: 'NV khiếu nại — chờ xử lý',
+  CONFIRMED: 'NV đã ký — chờ CK',
+  PAID: 'Đã chuyển khoản',
+};
+export type PaymentExportStatus = 'CONFIRMED' | 'PAID' | 'UNPUBLISHED';
+/** Lọc phiếu theo file PAYMENT cần xuất (dùng chung cho Excel + đếm số lượng). */
+export function filterPaymentExportSlips(slips: any[], statusFilter?: PaymentExportStatus): any[] {
+  return (slips || []).filter(s => {
+    const st = String(s?.status || '').toUpperCase();
+    if (statusFilter === 'UNPUBLISHED') return PAYMENT_UNPUBLISHED_STATUSES.has(st);
+    if (statusFilter) return st === statusFilter;
+    return ['CONFIRMED', 'PAID'].includes(st);
+  });
+}
+export async function buildPaymentExportXlsx(period: string, slips: any[], empMap: Map<string, any>, statusFilter?: PaymentExportStatus, blockLabel?: string): Promise<Buffer> {
+  const all = filterPaymentExportSlips(slips, statusFilter);
   const byBranch = groupByBranch(all, (s: any) => empMap.get(String(s?.employee_id))?.default_branch_id || s?.branch_id);
   const wb = newWorkbook();
   const COLS = ['STT', 'MÃ NV', 'HỌ TÊN', 'CHI NHÁNH', 'GIỜ CÔNG', 'LƯƠNG CA', 'LCB (THÁNG)', 'OT THÊM', 'BONUS', 'TỔNG CỘNG', 'TRỪ KPI/PHẠT', 'ỨNG LƯƠNG', 'TRỪ ĐỒNG PHỤC', 'TỔNG LƯƠNG', 'THỰC LÃNH', 'NGÂN HÀNG', 'SỐ TÀI KHOẢN', 'CHỦ TÀI KHOẢN', 'TRẠNG THÁI'];
   const totalAmt = all.reduce((acc, x) => acc + (Number(x?.thuc_lanh ?? x?.net_pay) || 0), 0);
-  const nameTag = statusFilter === 'PAID' ? 'DA THANH TOAN' : statusFilter === 'CONFIRMED' ? 'CHUA CHUYEN KHOAN' : 'DA KY';
+  const nameTag = statusFilter === 'PAID' ? 'DA THANH TOAN'
+    : statusFilter === 'CONFIRMED' ? 'CHUA CHUYEN KHOAN'
+      : statusFilter === 'UNPUBLISHED' ? 'CHUA XUAT PHIEU LUONG'
+        : 'DA KY';
   const blockTag = String(blockLabel || '').trim() && String(blockLabel).trim().toUpperCase() !== 'TOÀN CÔNG TY'
     ? ' — ' + String(blockLabel).trim().toUpperCase()
     : '';
@@ -616,7 +640,7 @@ export async function buildPaymentExportXlsx(period: string, slips: any[], empMa
     addTitleBlock(ws, 'S', [
       { text: 'CÔNG TY TNHH UNIQUE&NICHE GROUP', size: 10, color: BRAND_DARK },
       { text: `PAYMENT — ${branchLabelOf(g.key).toUpperCase()}${blockTag}`, size: 14, color: DARK },
-      { text: `${monthLabel(period).toUpperCase()}  •  ${g.rows.length} phiếu`, size: 10, color: BRAND },
+      { text: `${monthLabel(period).toUpperCase()}  •  ${g.rows.length} phiếu  •  ${nameTag}`, size: 10, color: BRAND },
     ]);
     ws.getRow(4).height = 6;
     const headerRow = ws.getRow(5);
@@ -627,7 +651,7 @@ export async function buildPaymentExportXlsx(period: string, slips: any[], empMa
       { key: 'gio', width: 11 }, { key: 'lca', width: 15 }, { key: 'lcb', width: 15 }, { key: 'ot', width: 12 },
       { key: 'bonus', width: 13 }, { key: 'tong', width: 16 }, { key: 'kpi', width: 15 }, { key: 'ung', width: 14 },
       { key: 'dp', width: 14 }, { key: 'tl', width: 17 }, { key: 'thuc', width: 18 },
-      { key: 'bank', width: 18 }, { key: 'acct', width: 22 }, { key: 'holder', width: 28 }, { key: 'status', width: 13 },
+      { key: 'bank', width: 18 }, { key: 'acct', width: 22 }, { key: 'holder', width: 28 }, { key: 'status', width: 22 },
     ];
     ws.autoFilter = { from: 'A5', to: `S5` };
     let rowIdx = 6, stt = 0, bTong = 0, bThuc = 0, zebraOn = false;
@@ -642,7 +666,8 @@ export async function buildPaymentExportXlsx(period: string, slips: any[], empMa
       row.values = [stt, s?.employee_code, s?.full_name, branchLabelOf(g.key),
         Number(s?.standard_hours) || 0, Number(s?.standard_pay) || 0, Number(s?.luong_cb) || 0, Number(s?.ot_extra) || 0, Number(s?.bonus) || 0,
         tongCong, kpi, Number(s?.ung_luong) || 0, Number(s?.dong_phuc) || 0, tl, thuc,
-        s?.bank_name || '—', s?.bank_account || '—', s?.bank_holder || s?.full_name || '—', String(s?.status || '')];
+        s?.bank_name || '—', s?.bank_account || '—', s?.bank_holder || s?.full_name || '—',
+        SLIP_STATUS_LABEL[String(s?.status || '').toUpperCase()] || String(s?.status || '')];
       row.eachCell((cell, col) => {
         bodyCell(cell, { align: col === 1 || col === 2 ? 'center' : (col >= 6 && col <= 15 ? 'right' : 'left'), fmt: col === 5 ? hoursFmt : col >= 6 && col <= 15 ? money : undefined, bold: col === 15 });
       });

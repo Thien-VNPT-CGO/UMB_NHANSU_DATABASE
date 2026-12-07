@@ -40,6 +40,7 @@ import {
   buildKyLuongXlsx,
   buildThanhToanXlsx,
   buildPaymentExportXlsx,
+  filterPaymentExportSlips,
   buildTinhLuongXlsx,
   payrollExportFileNames,
 } from './payroll-exports.service.js';
@@ -415,7 +416,9 @@ export class PayslipDriveService {
     return result;
   }
 
-  /** Xuất 2 FILE PAYMENT (đủ cột, theo chi nhánh) lên Drive root riêng (1hbE...).
+  /** Xuất 3 FILE PAYMENT (đủ cột, theo chi nhánh) lên Drive root riêng (1hbE...).
+   * - PAYMENT_CHUA_XUAT_PHIEU_LUONG_TMM.YYYY.xlsx: phiếu chưa gửi NV (DRAFT/RECONCILED/APPROVED)
+   *   — kế toán kiểm tra ai còn thiếu phiếu lương trước khi chuyển khoản.
    * - PAYMENT_CHUA_CHUYEN_KHOAN_TMM.YYYY.xlsx: phiếu CONFIRMED (NV đã ký, chờ CK)
    * - PAYMENT_DA_THANH_TOAN_TMM.YYYY.xlsx: phiếu PAID (đã chuyển khoản)
    * Kế toán chọn khối cần xuất (`batch`):
@@ -423,7 +426,7 @@ export class PayslipDriveService {
    * - TONG_HOP (Khối Tổng hợp)  → thêm hậu tố `_TONG_HOP` vào tên file.
    * - ALL / rỗng (toàn công ty) → giữ tên file cũ.
    * Mỗi file: sheet TONGHOP + 1 sheet/chi nhánh trong <ROOT>/THANG_MM_YYYY/. */
-  async exportPaymentToDrive(period: string, actorId?: string, batch?: string): Promise<{ ok: boolean; period: string; batch: string; rootId: string; folder: string; files?: Array<{ fileName: string; link?: string; count?: number }>; fileName: string; link?: string; fileId?: string; count?: number; total?: number; error?: string; at: string }> {
+  async exportPaymentToDrive(period: string, actorId?: string, batch?: string): Promise<{ ok: boolean; period: string; batch: string; rootId: string; folder: string; files?: Array<{ fileName: string; link?: string; count?: number; status?: string }>; fileName: string; link?: string; fileId?: string; count?: number; total?: number; unpublishedCount?: number; error?: string; at: string }> {
     const at = new Date().toISOString();
     const rootId = getPaymentExportDriveRootId();
     const month = monthFolderName(period);
@@ -435,6 +438,7 @@ export class PayslipDriveService {
     const batchLabel = batchId ? PAYMENT_BATCH_META[batchId].label : 'Toàn công ty';
     const fileTag = batchId ? `_${PAYMENT_BATCH_META[batchId].fileTag}` : '';
     const filesDef = [
+      { status: 'UNPUBLISHED' as const, fileName: `PAYMENT_CHUA_XUAT_PHIEU_LUONG${fileTag}_T${mm}.${yyyy}.xlsx` },
       { status: 'CONFIRMED' as const, fileName: `PAYMENT_CHUA_CHUYEN_KHOAN${fileTag}_T${mm}.${yyyy}.xlsx` },
       { status: 'PAID' as const, fileName: `PAYMENT_DA_THANH_TOAN${fileTag}_T${mm}.${yyyy}.xlsx` },
     ];
@@ -446,27 +450,40 @@ export class PayslipDriveService {
       if (!scopedSlips.length) {
         throw new Error(`Không có phiếu lương nào thuộc ${batchLabel} trong ${month} — chưa cần xuất file.`);
       }
+      // Chỉ xuất khi có ít nhất 1 phiếu rơi vào 1 trong 3 file (chưa gửi NV /
+      // chờ CK / đã CK). Phiếu đã gửi NV nhưng NV chưa ký (PUBLISHED/COMPLAINED)
+      // chưa thuộc file nào — tránh xuất 3 file rỗng.
+      if (!filesDef.some(def => filterPaymentExportSlips(scopedSlips, def.status).length > 0)) {
+        throw new Error(`Không có phiếu nào thuộc ${batchLabel} trong ${month} ở trạng thái cần xuất (chưa xuất phiếu lương / chờ chuyển khoản / đã thanh toán).`);
+      }
       const drive = getDriveStorage();
       if (!drive.isConfigured()) throw new Error('DRIVE_NOT_CONFIGURED: Google Drive chưa được cấu hình trên máy chủ!');
-      const files: Array<{ fileName: string; link?: string; count?: number }> = [];
-      let total = 0, count = 0, firstLink: string | undefined;
+      const files: Array<{ fileName: string; link?: string; count?: number; status?: string }> = [];
+      let total = 0, count = 0, unpublishedCount = 0, firstLink: string | undefined, firstAnyLink: string | undefined;
       for (const def of filesDef) {
         const buf = await buildPaymentExportXlsx(period, scopedSlips, empMap, def.status, batchLabel);
         const up = await drive.uploadBuffer(def.fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buf, [month], rootId, { upsert: true, appProperties: { kind: 'payment-export', period, batch: batchKey, status: def.status } });
-        const target = scopedSlips.filter(s => String(s?.status || '').toUpperCase() === def.status);
-        const subTotal = target.reduce((acc, x) => acc + (Number(x?.thuc_lanh ?? x?.net_pay) || 0), 0);
-        total += subTotal; count += target.length;
-        if (!firstLink && up.viewUrl) firstLink = up.viewUrl;
-        files.push({ fileName: def.fileName, link: up.viewUrl, count: target.length });
+        const target = filterPaymentExportSlips(scopedSlips, def.status);
+        if (!firstAnyLink && up.viewUrl) firstAnyLink = up.viewUrl;
+        // Chỉ cộng tiền/số phiếu CHUYỂN KHOẢN (CONFIRMED + PAID); file
+        // CHƯA XUẤT PHIẾU LƯƠNG chỉ để kế toán kiểm tra, không phải tiền cần CK.
+        if (def.status === 'UNPUBLISHED') {
+          unpublishedCount += target.length;
+        } else {
+          const subTotal = target.reduce((acc, x) => acc + (Number(x?.thuc_lanh ?? x?.net_pay) || 0), 0);
+          total += subTotal; count += target.length;
+          if (!firstLink && up.viewUrl) firstLink = up.viewUrl;
+        }
+        files.push({ fileName: def.fileName, link: up.viewUrl, count: target.length, status: def.status });
       }
       try {
         const settings = (await this.repo.getSystemSettings().catch(() => ({}))) || {};
-        const payload = { at, by: actorId || '', ok: true, batch: batchKey, batchLabel, rootId, files, count, total };
+        const payload = { at, by: actorId || '', ok: true, batch: batchKey, batchLabel, rootId, files, count, total, unpublishedCount };
         // Lưu cả bản ghi mới nhất theo kỳ (hiển thị nhanh) + bản ghi riêng từng khối
         // để xuất Cửa hàng rồi xuất Tổng hợp không ghi đè trạng thái của nhau.
         await this.repo.updateSystemSettings({ ...settings, [`paymentExportSync:${period}`]: payload, [`paymentExportSync:${period}:${batchKey}`]: payload });
       } catch { /* best-effort */ }
-      return { ok: true, period, batch: batchKey, rootId, folder: month, files, fileName: filesDef[0].fileName, link: firstLink, count, total, at };
+      return { ok: true, period, batch: batchKey, rootId, folder: month, files, fileName: filesDef[0].fileName, link: firstLink || firstAnyLink, count, total, unpublishedCount, at };
     } catch (err: any) {
       return { ok: false, period, batch: batchKey, rootId, folder: month, fileName: filesDef[0].fileName, error: String(err?.message || err).slice(0, 400), at };
     }
