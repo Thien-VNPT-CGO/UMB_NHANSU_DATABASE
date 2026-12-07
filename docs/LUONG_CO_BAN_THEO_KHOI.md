@@ -21,6 +21,8 @@
   - NV **theo tháng**: kỳ lương tự lấy **LCB cấu hình** làm mặc định (`luong_cb`); kế toán vẫn nhập tay ghi đè được.
   - NV **theo ca**: giữ nguyên cách tính ca; phụ cấp cấu hình được cộng vào phiếu lương.
   - **Phụ cấp nhập tay theo kỳ** (`phu_cap` trong `DULIEU_LUONG_KY`): Kế toán nhập > 0 thì **ghi đè** phụ cấp cấu hình cho riêng kỳ đó; để trống/0 thì tự lấy phụ cấp cấu hình (giống cách LCB hoạt động).
+    - Tab "Tính lương — Công thức & Nhập tay": ô **Phụ cấp** / **LCB** để trống hoặc `0` sẽ hiện **gợi ý màu xanh** = số đang lấy từ Cấu hình lương; bảng B4 xem trước luôn cộng số cấu hình này. Dòng nhập tay cũ lỡ lưu `0` không bị hiển thị nhầm là "0 đ".
+    - Lưu cấu hình **không** tự sửa phiếu lương đã tạo: phiếu cũ giữ nguyên (snapshot), số cấu hình mới áp dụng từ lần bấm **Tính lương** kế tiếp. Phiếu nháp (DRAFT) muốn cập nhật thì Tính lương lại kỳ đó.
 - **Phúc lợi VP cũ** (`office_benefits`, trước đây HR sửa ở tab Duyệt Văn Phòng) được **gộp một lần** vào phụ cấp và xóa khỏi UI; HR không còn quyền sửa lương/phúc lợi.
 
 ## Màn hình
