@@ -30,6 +30,7 @@ import {
   normalizePayrollBatch,
   batchOfRun,
   batchOfGroup,
+  reconciledBatchesOfRuns,
   type PayrollBatchId,
 } from '@ubm/shared';
 import { getPayslip04DriveRootId, getPayslipDriveRootId, getPaymentExportDriveRootId } from '../config/drive-folders.js';
@@ -44,7 +45,6 @@ import {
   buildPaymentExportXlsx,
   filterPaymentExportSlips,
   isSlipReadyForPayment,
-  RECONCILED_RUN_STATUSES,
   buildTinhLuongXlsx,
   payrollExportFileNames,
 } from './payroll-exports.service.js';
@@ -450,19 +450,23 @@ export class PayslipDriveService {
     try {
       const { slips, empMap, runs } = await this.latestSlipsOfPeriod(period);
       // Trạng thái "Đối soát" nằm ở KỲ LƯƠNG (run), không ở từng phiếu (phiếu vẫn
-      // DRAFT tới khi gửi NV) → cần map run_id → status để lọc file chưa xuất phiếu.
+      // DRAFT tới khi gửi NV) → cần map run_id → status/đợt để lọc file Payment.
+      const periodRuns = (runs || []).filter((r: any) => String(r?.period || '') === String(period));
       const runStatusById = new Map<string, string>(
-        (runs || []).map((r: any) => [String(r?.run_id || ''), String(r?.status || '').toUpperCase()]),
+        periodRuns.map((r: any) => [String(r?.run_id || ''), String(r?.status || '').toUpperCase()]),
       );
-      // Đợt đã ĐỐI SOÁT trong kỳ: chỉ các đợt này mới đủ điều kiện xuất PAYMENT.
-      // Kỳ gộp cũ (batch ALL) coi như đã đối soát cả 2 khối.
-      const reconciledBatches = new Set<string>();
-      for (const r of runs || []) {
-        if (!RECONCILED_RUN_STATUSES.has(String(r?.status || '').toUpperCase())) continue;
+      const runBatchById = new Map<string, string>(
+        periodRuns.map((r: any) => [String(r?.run_id || ''), String(batchOfRun(r) || '')]),
+      );
+      // Kỳ đã chia đợt (có run STORE/TONG_HOP) → phiếu trong run GỘP cũ không
+      // được coi là "đã đối soát" (tránh xuất kèm khối chưa đối soát).
+      const hasBatchRuns = periodRuns.some((r: any) => {
         const b = batchOfRun(r);
-        if (b === 'STORE' || b === 'TONG_HOP') reconciledBatches.add(b);
-        else { reconciledBatches.add('STORE'); reconciledBatches.add('TONG_HOP'); }
-      }
+        return b === 'STORE' || b === 'TONG_HOP';
+      });
+      const ctx = { runStatusById, runBatchById, hasBatchRuns };
+      // Đợt đã ĐỐI SOÁT trong kỳ: chỉ các đợt này mới đủ điều kiện xuất PAYMENT.
+      const reconciledBatches = reconciledBatchesOfRuns(periodRuns, period);
       if (batchId && !reconciledBatches.has(batchId)) {
         // Dữ liệu cũ có thể không còn run trạng thái đối soát nhưng phiếu đã
         // CONFIRMED/PAID — vẫn cho xuất 2 file thanh toán, chỉ thiếu file chưa xuất phiếu.
@@ -477,9 +481,11 @@ export class PayslipDriveService {
       // liệu cũ). Tuyệt đối không đưa khối CHƯA đối soát vào file Payment.
       const batchOfSlip = (s: any) => batchOfGroup(s?.group ?? empMap.get(String(s?.employee_id))?.group);
       const scopedSlips = (slips || []).filter((s: any) => {
-        if (!isSlipReadyForPayment(s, runStatusById)) return false;
-        if (!batchId) return reconciledBatches.has(batchOfSlip(s)) || reconciledBatches.size === 0;
-        return employeeInBatch(s?.group ?? empMap.get(String(s?.employee_id))?.group, batchId);
+        if (!isSlipReadyForPayment(s, ctx)) return false;
+        const g = s?.group ?? empMap.get(String(s?.employee_id))?.group;
+        // Phiếu CONFIRMED/PAID (đã phát hành) vẫn phải thuộc khối muốn xuất.
+        if (batchId) return employeeInBatch(g, batchId);
+        return reconciledBatches.has(batchOfSlip(s));
       });
       if (!scopedSlips.length) {
         throw new Error(`Không có phiếu lương nào thuộc ${batchLabel} trong ${month} đã ĐỐI SOÁT — chưa cần xuất file.`);
@@ -487,7 +493,7 @@ export class PayslipDriveService {
       // Chỉ xuất khi có ít nhất 1 phiếu rơi vào 1 trong 3 file (kỳ đã đối soát /
       // chờ CK / đã CK). Phiếu đã gửi NV nhưng NV chưa ký (PUBLISHED/COMPLAINED)
       // chưa thuộc file nào — tránh xuất 3 file rỗng.
-      if (!filesDef.some(def => filterPaymentExportSlips(scopedSlips, def.status, runStatusById).length > 0)) {
+      if (!filesDef.some(def => filterPaymentExportSlips(scopedSlips, def.status, ctx).length > 0)) {
         throw new Error(`Không có phiếu nào thuộc ${batchLabel} trong ${month} ở trạng thái cần xuất (kỳ đã đối soát chưa gửi phiếu / chờ chuyển khoản / đã thanh toán).`);
       }
       const drive = getDriveStorage();
@@ -495,9 +501,9 @@ export class PayslipDriveService {
       const files: Array<{ fileName: string; link?: string; count?: number; status?: string }> = [];
       let total = 0, count = 0, unpublishedCount = 0, firstLink: string | undefined, firstAnyLink: string | undefined;
       for (const def of filesDef) {
-        const buf = await buildPaymentExportXlsx(period, scopedSlips, empMap, def.status, batchLabel, runStatusById);
+        const buf = await buildPaymentExportXlsx(period, scopedSlips, empMap, def.status, batchLabel, ctx);
         const up = await drive.uploadBuffer(def.fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buf, [month], rootId, { upsert: true, appProperties: { kind: 'payment-export', period, batch: batchKey, status: def.status } });
-        const target = filterPaymentExportSlips(scopedSlips, def.status, runStatusById);
+        const target = filterPaymentExportSlips(scopedSlips, def.status, ctx);
         if (!firstAnyLink && up.viewUrl) firstAnyLink = up.viewUrl;
         // Chỉ cộng tiền/số phiếu CHUYỂN KHOẢN (CONFIRMED + PAID); file
         // CHƯA XUẤT PHIẾU LƯƠNG chỉ để kế toán kiểm tra, không phải tiền cần CK.

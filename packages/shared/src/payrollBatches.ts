@@ -114,6 +114,37 @@ export function batchOfRun(run: any): PayrollBatchScope | null {
   return payrollBatchOfRunId(run?.run_id);
 }
 
+/** Kỳ lương đã qua bước ĐỐI SOÁT (trở lên) — đợt đủ điều kiện xuất PAYMENT. */
+export const PAYROLL_RECONCILED_STATUSES = ['RECONCILED', 'APPROVED', 'PUBLISHED', 'PAID'];
+
+export function isRunReconciled(run: any): boolean {
+  return PAYROLL_RECONCILED_STATUSES.includes(String(run?.status || '').trim().toUpperCase());
+}
+
+/**
+ * Các ĐỢT đã ĐỐI SOÁT của 1 kỳ lương.
+ *
+ * Quy tắc: kỳ nào CÓ run tính RIÊNG theo đợt (STORE/TONG_HOP) thì chỉ tính đúng
+ * run của đợt đó. Run GỘP cũ (batch ALL — hoặc run cũ không ghi đợt) KHÔNG được
+ * coi là "đã đối soát cả 2 khối", vì như vậy sẽ xuất Payment kèm khối mà kế toán
+ * chưa hề đối soát. Chỉ khi kỳ cũ hoàn toàn chưa chia đợt mới suy ra cả 2 khối.
+ */
+export function reconciledBatchesOfRuns(runs: any[], period?: string | null): Set<PayrollBatchId> {
+  const list = (runs || []).filter(r => !period || String(r?.period || '') === String(period));
+  const hasBatchRuns = list.some(r => {
+    const b = batchOfRun(r);
+    return b === 'STORE' || b === 'TONG_HOP';
+  });
+  const out = new Set<PayrollBatchId>();
+  for (const r of list) {
+    if (!isRunReconciled(r)) continue;
+    const b = batchOfRun(r);
+    if (b === 'STORE' || b === 'TONG_HOP') out.add(b);
+    else if (!hasBatchRuns) { out.add('STORE'); out.add('TONG_HOP'); }
+  }
+  return out;
+}
+
 /**
  * Mốc phát sinh THẬT của 1 kỳ lương (epoch-ms), ưu tiên timestamp nhúng trong
  * run_id (`PAY_2026_11_STORE_1794199425848`).

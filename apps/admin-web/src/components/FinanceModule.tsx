@@ -24,6 +24,7 @@ import {
   getErrorCode,
   PAYROLL_BATCHES, batchOfRun, employeeInBatch, isPayrollBatchId,
   payrollBatchLabel, payrollBatchShortLabel, payrollRunTimestamp,
+  reconciledBatchesOfRuns, PAYROLL_RECONCILED_STATUSES,
   PAYROLL_WORKFLOW_LOCK_ENABLED,
 } from '@ubm/shared';
 import { SalaryConfigView } from './SalaryConfigView.js';
@@ -3259,37 +3260,48 @@ function PaymentTab({ month, slips, runs, allEmployees, formatVND, loadSlips, sl
     return count;
   }, [slips, allEmployees]);
   const exportBatchLabel = exportBatch === 'STORE' ? 'Khối Cửa hàng' : exportBatch === 'TONG_HOP' ? 'Khối Tổng hợp' : 'Toàn công ty';
-  /** Đợt đã ĐỐI SOÁT trong kỳ — chỉ các đợt này mới xuất Payment được.
-   *  Kỳ gộp cũ (batch ALL) coi như đã đối soát cả 2 khối. */
-  const reconciledBatches = useMemo(() => {
-    const S = new Set<'STORE' | 'TONG_HOP'>();
-    const DONE = new Set(['RECONCILED', 'APPROVED', 'PUBLISHED', 'PAID']);
-    for (const r of runs || []) {
-      if (month && String(r?.period || '') !== String(month)) continue;
-      if (!DONE.has(String(r?.status || '').toUpperCase())) continue;
-      const b = batchOfRun(r);
-      if (b === 'STORE' || b === 'TONG_HOP') S.add(b);
-      else if (b === 'ALL') { S.add('STORE'); S.add('TONG_HOP'); }
+  /** Trạng thái/đợt của từng kỳ lương trong tháng — dùng chung cho KPI + nút xuất.
+   *  Kỳ đã chia đợt thì phiếu nằm trong run GỘP cũ KHÔNG tính là đã đối soát. */
+  const paymentCtx = useMemo(() => {
+    const periodRuns = (runs || []).filter((r: any) => !month || String(r?.period || '') === String(month));
+    const runStatusById = new Map<string, string>();
+    const runBatchById = new Map<string, string>();
+    for (const r of periodRuns) {
+      const rid = String(r?.run_id || '');
+      if (!rid) continue;
+      runStatusById.set(rid, String(r?.status || '').toUpperCase());
+      runBatchById.set(rid, String(batchOfRun(r) || ''));
     }
-    return S;
+    const hasBatchRuns = periodRuns.some((r: any) => {
+      const b = batchOfRun(r);
+      return b === 'STORE' || b === 'TONG_HOP';
+    });
+    return { runStatusById, runBatchById, hasBatchRuns, reconciled: reconciledBatchesOfRuns(periodRuns, month) };
   }, [runs, month]);
+  /** Đợt đã ĐỐI SOÁT trong kỳ — chỉ các đợt này mới xuất Payment được. */
+  const reconciledBatches = paymentCtx.reconciled;
   // Chỉ có 1 khối đã đối soát -> tự chọn đúng khối đó (không xuất lẫn khối chưa đối soát).
   useEffect(() => {
     if (reconciledBatches.size === 1) setExportBatch([...reconciledBatches][0]);
   }, [reconciledBatches, month]);
-  /** Phiếu của KỲ LƯƠNG đã ĐỐI SOÁT (RECONCILED) nhưng chưa gửi NV — file PAYMENT chưa xuất phiếu lương.
+  /** Phiếu của KỲ LƯƠNG đã ĐỐI SOÁT nhưng chưa gửi NV — file PAYMENT chưa xuất phiếu lương.
    *  "Đối soát" là trạng thái kỳ lương (run), phiếu vẫn DRAFT tới khi bấm Gửi NV. */
   const notIssued = useMemo(() => {
-    const runStatusById = new Map<string, string>();
-    for (const r of runs || []) runStatusById.set(String(r?.run_id || ''), String(r?.status || '').toUpperCase());
     const ISSUED = new Set(['PUBLISHED', 'CONFIRMED', 'PAID', 'COMPLAINED']);
+    const DONE = new Set(PAYROLL_RECONCILED_STATUSES);
     return (slips || []).filter((s: any) => {
       const st = String(s?.status || '').toUpperCase();
       if (ISSUED.has(st)) return false;
-      const runSt = runStatusById.get(String(s?.run_id || '')) || '';
-      return runSt === 'RECONCILED' || st === 'RECONCILED';
+      const rid = String(s?.run_id || '');
+      const runSt = paymentCtx.runStatusById.get(rid) || '';
+      if (!DONE.has(runSt) && st !== 'RECONCILED') return false;
+      if (paymentCtx.hasBatchRuns) {
+        const rb = paymentCtx.runBatchById.get(rid) || '';
+        if (rb !== 'STORE' && rb !== 'TONG_HOP') return false;
+      }
+      return true;
     });
-  }, [slips, runs]);
+  }, [slips, paymentCtx]);
   const groups = useMemo(() => branchGroups(ready, (s: any) => slipBranchId(s, allEmployees)), [ready, allEmployees]);
   const grand = sumCalc(ready);
   const COLS = FIN_COL_HEADER_COUNT('fin-payment', colDefs, cols);
