@@ -583,6 +583,15 @@ const SLIP_STATUS_LABEL: Record<string, string> = {
   PAID: 'Đã chuyển khoản',
 };
 export type PaymentExportStatus = 'CONFIRMED' | 'PAID' | 'UNPUBLISHED';
+/** Kỳ lương đã qua bước ĐỐI SOÁT (trở lên) — đợt đủ điều kiện xuất PAYMENT. */
+export const RECONCILED_RUN_STATUSES = new Set(['RECONCILED', 'APPROVED', 'PUBLISHED', 'PAID']);
+/** Phiếu thuộc đợt/kỳ đã đối soát (hoặc phiếu CONFIRMED/PAID dữ liệu cũ) mới được vào file Payment. */
+export function isSlipReadyForPayment(slip: any, runStatusById?: Map<string, string>): boolean {
+  const st = String(slip?.status || '').toUpperCase();
+  if (st === 'CONFIRMED' || st === 'PAID') return true;
+  const runSt = String(runStatusById?.get(String(slip?.run_id || '')) || '').toUpperCase();
+  return RECONCILED_RUN_STATUSES.has(runSt);
+}
 /**
  * Phiếu CHƯA XUẤT PHIẾU LƯƠNG: KỲ LƯƠNG đã ĐỐI SOÁT (RECONCILED) nhưng phiếu chưa gửi NV.
  * Lưu ý: "Đối soát" là trạng thái của KỲ LƯƠNG (run) — phiếu từng NV vẫn DRAFT
@@ -616,8 +625,9 @@ export async function buildPaymentExportXlsx(period: string, slips: any[], empMa
   const blockTag = String(blockLabel || '').trim() && String(blockLabel).trim().toUpperCase() !== 'TOÀN CÔNG TY'
     ? ' — ' + String(blockLabel).trim().toUpperCase()
     : '';
-  // Sheet TỔNG HỢP (tổng từng chi nhánh)
-  const wsSum = wb.addWorksheet('TONGHOP', { views: [{ state: 'frozen', ySplit: 5 }] });
+  // Sheet TỔNG HỢP THEO CHI NHÁNH (không phải khối Tổng hợp) — đặt tên rõ để
+  // kế toán không nhầm với đợt "Khối Tổng hợp".
+  const wsSum = wb.addWorksheet('TONG_HOP_CHI_NHANH', { views: [{ state: 'frozen', ySplit: 5 }] });
   addTitleBlock(wsSum, 'F', [
     { text: 'CÔNG TY TNHH UNIQUE&NICHE GROUP', size: 10, color: BRAND_DARK },
     { text: 'FILE PAYMENT (' + nameTag + ') — TONG HOP THEO CHI NHANH' + blockTag, size: 14, color: DARK },

@@ -28,6 +28,8 @@ import {
   payrollRunTimestamp,
   employeeInBatch,
   normalizePayrollBatch,
+  batchOfRun,
+  batchOfGroup,
   type PayrollBatchId,
 } from '@ubm/shared';
 import { getPayslip04DriveRootId, getPayslipDriveRootId, getPaymentExportDriveRootId } from '../config/drive-folders.js';
@@ -41,6 +43,8 @@ import {
   buildThanhToanXlsx,
   buildPaymentExportXlsx,
   filterPaymentExportSlips,
+  isSlipReadyForPayment,
+  RECONCILED_RUN_STATUSES,
   buildTinhLuongXlsx,
   payrollExportFileNames,
 } from './payroll-exports.service.js';
@@ -425,7 +429,8 @@ export class PayslipDriveService {
    * - STORE (Khối Cửa hàng)      → thêm hậu tố `_CUA_HANG` vào tên file.
    * - TONG_HOP (Khối Tổng hợp)  → thêm hậu tố `_TONG_HOP` vào tên file.
    * - ALL / rỗng (toàn công ty) → giữ tên file cũ.
-   * Mỗi file: sheet TONGHOP + 1 sheet/chi nhánh trong <ROOT>/THANG_MM_YYYY/. */
+   * Mỗi file: sheet TONG_HOP_CHI_NHANH (tổng theo chi nhánh) + 1 sheet/chi nhánh
+   * trong <ROOT>/THANG_MM_YYYY/. */
   async exportPaymentToDrive(period: string, actorId?: string, batch?: string): Promise<{ ok: boolean; period: string; batch: string; rootId: string; folder: string; files?: Array<{ fileName: string; link?: string; count?: number; status?: string }>; fileName: string; link?: string; fileId?: string; count?: number; total?: number; unpublishedCount?: number; error?: string; at: string }> {
     const at = new Date().toISOString();
     const rootId = getPaymentExportDriveRootId();
@@ -449,11 +454,35 @@ export class PayslipDriveService {
       const runStatusById = new Map<string, string>(
         (runs || []).map((r: any) => [String(r?.run_id || ''), String(r?.status || '').toUpperCase()]),
       );
-      const scopedSlips = batchId
-        ? (slips || []).filter((s: any) => employeeInBatch(s?.group ?? empMap.get(String(s?.employee_id))?.group, batchId))
-        : (slips || []);
+      // Đợt đã ĐỐI SOÁT trong kỳ: chỉ các đợt này mới đủ điều kiện xuất PAYMENT.
+      // Kỳ gộp cũ (batch ALL) coi như đã đối soát cả 2 khối.
+      const reconciledBatches = new Set<string>();
+      for (const r of runs || []) {
+        if (!RECONCILED_RUN_STATUSES.has(String(r?.status || '').toUpperCase())) continue;
+        const b = batchOfRun(r);
+        if (b === 'STORE' || b === 'TONG_HOP') reconciledBatches.add(b);
+        else { reconciledBatches.add('STORE'); reconciledBatches.add('TONG_HOP'); }
+      }
+      if (batchId && !reconciledBatches.has(batchId)) {
+        // Dữ liệu cũ có thể không còn run trạng thái đối soát nhưng phiếu đã
+        // CONFIRMED/PAID — vẫn cho xuất 2 file thanh toán, chỉ thiếu file chưa xuất phiếu.
+        const hasFinalSlips = (slips || []).some((s: any) =>
+          employeeInBatch(s?.group ?? empMap.get(String(s?.employee_id))?.group, batchId)
+          && ['CONFIRMED', 'PAID'].includes(String(s?.status || '').toUpperCase()));
+        if (!hasFinalSlips) {
+          throw new Error(`${batchLabel} chưa ĐỐI SOÁT kỳ ${month} — chưa xuất Payment. Vào tab Kỳ lương bấm Đối soát cho đợt này trước.`);
+        }
+      }
+      // Chỉ lấy phiếu thuộc đợt đã đối soát (hoặc phiếu đã CONFIRMED/PAID từ dữ
+      // liệu cũ). Tuyệt đối không đưa khối CHƯA đối soát vào file Payment.
+      const batchOfSlip = (s: any) => batchOfGroup(s?.group ?? empMap.get(String(s?.employee_id))?.group);
+      const scopedSlips = (slips || []).filter((s: any) => {
+        if (!isSlipReadyForPayment(s, runStatusById)) return false;
+        if (!batchId) return reconciledBatches.has(batchOfSlip(s)) || reconciledBatches.size === 0;
+        return employeeInBatch(s?.group ?? empMap.get(String(s?.employee_id))?.group, batchId);
+      });
       if (!scopedSlips.length) {
-        throw new Error(`Không có phiếu lương nào thuộc ${batchLabel} trong ${month} — chưa cần xuất file.`);
+        throw new Error(`Không có phiếu lương nào thuộc ${batchLabel} trong ${month} đã ĐỐI SOÁT — chưa cần xuất file.`);
       }
       // Chỉ xuất khi có ít nhất 1 phiếu rơi vào 1 trong 3 file (kỳ đã đối soát /
       // chờ CK / đã CK). Phiếu đã gửi NV nhưng NV chưa ký (PUBLISHED/COMPLAINED)

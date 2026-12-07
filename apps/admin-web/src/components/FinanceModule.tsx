@@ -3259,6 +3259,24 @@ function PaymentTab({ month, slips, runs, allEmployees, formatVND, loadSlips, sl
     return count;
   }, [slips, allEmployees]);
   const exportBatchLabel = exportBatch === 'STORE' ? 'Khối Cửa hàng' : exportBatch === 'TONG_HOP' ? 'Khối Tổng hợp' : 'Toàn công ty';
+  /** Đợt đã ĐỐI SOÁT trong kỳ — chỉ các đợt này mới xuất Payment được.
+   *  Kỳ gộp cũ (batch ALL) coi như đã đối soát cả 2 khối. */
+  const reconciledBatches = useMemo(() => {
+    const S = new Set<'STORE' | 'TONG_HOP'>();
+    const DONE = new Set(['RECONCILED', 'APPROVED', 'PUBLISHED', 'PAID']);
+    for (const r of runs || []) {
+      if (month && String(r?.period || '') !== String(month)) continue;
+      if (!DONE.has(String(r?.status || '').toUpperCase())) continue;
+      const b = batchOfRun(r);
+      if (b === 'STORE' || b === 'TONG_HOP') S.add(b);
+      else if (b === 'ALL') { S.add('STORE'); S.add('TONG_HOP'); }
+    }
+    return S;
+  }, [runs, month]);
+  // Chỉ có 1 khối đã đối soát -> tự chọn đúng khối đó (không xuất lẫn khối chưa đối soát).
+  useEffect(() => {
+    if (reconciledBatches.size === 1) setExportBatch([...reconciledBatches][0]);
+  }, [reconciledBatches, month]);
   /** Phiếu của KỲ LƯƠNG đã ĐỐI SOÁT (RECONCILED) nhưng chưa gửi NV — file PAYMENT chưa xuất phiếu lương.
    *  "Đối soát" là trạng thái kỳ lương (run), phiếu vẫn DRAFT tới khi bấm Gửi NV. */
   const notIssued = useMemo(() => {
@@ -3277,7 +3295,7 @@ function PaymentTab({ month, slips, runs, allEmployees, formatVND, loadSlips, sl
   const COLS = FIN_COL_HEADER_COUNT('fin-payment', colDefs, cols);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <TabHead step={8} title="Thanh toán — VietQR & Đã chuyển khoản" desc="Chỉ hiện phiếu NHÂN VIÊN ĐÃ KÝ. Nhóm theo chi nhánh, mỗi NV 1 dòng với ĐỦ cột tiền + dòng CỘNG tổng tiền chi nhánh. Quét QR → chuyển khoản → bấm ĐÃ CHUYỂN KHOẢN: phiếu KHÓA vĩnh viễn và PDF (đủ 3 chữ ký) tự lên Drive theo 04. PHIẾU LƯƠNG NHÂN VIÊN/THANG_MM/CHI_NHANH_*/PHIEU_LUONG_TMM.YYYY_TÊN NV.pdf.">
+      <TabHead step={8} title="Thanh toán — VietQR & Đã chuyển khoản" desc="Chỉ hiện phiếu NHÂN VIÊN ĐÃ KÝ. Nhóm theo chi nhánh, mỗi NV 1 dòng với ĐỦ cột tiền + dòng CỘNG tổng tiền chi nhánh. Xuất Payment CHỈ gồm khối đã ĐỐI SOÁT (khối chưa đối soát không bị xuất kèm). Quét QR → chuyển khoản → bấm ĐÃ CHUYỂN KHOẢN: phiếu KHÓA vĩnh viễn và PDF (đủ 3 chữ ký) tự lên Drive theo 04."> 
         <SearchBox value={q} onChange={setQ} />
         <ColumnSettings tabKey="fin-payment" defs={colDefs} value={colVis} onToggle={onToggleCol} onShowAll={() => onShowAllCols('fin-payment')} saving={colVisSaving} />
         <button type="button" className="fin-btn fin-btn-ghost fin-btn-sm" onClick={loadSlips}><RefreshCw size={13} /> Tải lại</button>
@@ -3285,17 +3303,24 @@ function PaymentTab({ month, slips, runs, allEmployees, formatVND, loadSlips, sl
         {([
           { id: 'ALL', label: 'Tất cả' },
           ...PAYROLL_BATCHES.map(b => ({ id: b.id, label: b.shortLabel })),
-        ] as Array<{ id: 'ALL' | 'STORE' | 'TONG_HOP'; label: string }>).map(opt => (
+        ] as Array<{ id: 'ALL' | 'STORE' | 'TONG_HOP'; label: string }>).map(opt => {
+          const needReconciled = opt.id !== 'ALL';
+          const isReconciled = !needReconciled || reconciledBatches.has(opt.id as 'STORE' | 'TONG_HOP');
+          return (
           <button
             key={opt.id}
             type="button"
             className={`fin-pill${exportBatch === opt.id ? ' is-active' : ''}`}
+            style={isReconciled ? undefined : { opacity: .55 }}
             onClick={() => setExportBatch(opt.id)}
-            title={`Xuất file PAYMENT cho ${opt.id === 'ALL' ? 'toàn công ty' : payrollBatchLabel(opt.id)} (${batchCounts[opt.id]} phiếu CONFIRMED + PAID)`}
+            title={isReconciled
+              ? `Xuất file PAYMENT cho ${opt.id === 'ALL' ? 'các khối đã đối soát' : payrollBatchLabel(opt.id)} (${batchCounts[opt.id]} phiếu CONFIRMED + PAID)`
+              : `${payrollBatchLabel(opt.id)} CHƯA ĐỐI SOÁT kỳ này — chưa xuất Payment được (vào tab Kỳ lương bấm Đối soát trước)`}
           >
             {opt.label} <span style={{ opacity: .7 }}>({batchCounts[opt.id]})</span>
           </button>
-        ))}
+          );
+        })}
         <button type="button" className="fin-btn fin-btn-primary fin-btn-sm" onClick={() => exportPaymentFile(exportBatch)} title={`Xuất 3 file PAYMENT Excel đủ cột cho ${exportBatchLabel} lên Drive: CHƯA XUẤT PHIẾU LƯƠNG + CHƯA CHUYỂN KHOẢN + ĐÃ THANH TOÁN (phân theo từng chi nhánh: tổng hợp + 1 sheet/CN)`}>
           <FileDown size={13} /> Xuất Payment {exportBatch === 'ALL' ? '' : `(${exportBatchLabel})`} → Drive
         </button>
