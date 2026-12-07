@@ -7,7 +7,7 @@
  * công ty, in ngang khổ legal, fitToWidth, đóng băng header, autofilter.
  */
 import ExcelJS from 'exceljs';
-import { BRANCH_DISPLAY_ORDER, parsePeriod, branchDriveFolder, effectivePayMode, PAYROLL_RECONCILED_STATUSES } from '@ubm/shared';
+import { BRANCH_DISPLAY_ORDER, parsePeriod, branchDriveFolder, effectivePayMode } from '@ubm/shared';
 
 const BRAND = 'E85D92';
 const BRAND_DARK = 'B4457C';
@@ -567,7 +567,8 @@ export async function buildKyLuongXlsx(period: string, runs: any[]): Promise<Buf
 
 /* ============================================================
    PAYMENT EXPORT — đủ cột, phân theo từng chi nhánh.
-   Xuất 3 file: CHƯA XUẤT PHIẾU LƯƠNG (kỳ ĐÃ ĐỐI SOÁT, chưa gửi NV)
+   Xuất 3 file: CHƯA XUẤT PHIẾU LƯƠNG (mọi phiếu CHƯA GỬI NV — kể cả kỳ còn
+   Nháp/chưa Đối soát, để kế toán xuất/gửi phiếu lương TRƯỚC khi Payment)
    + CHƯA CHUYỂN KHOẢN (CONFIRMED) + ĐÃ THÀNH TOÁN (PAID).
    ============================================================ */
 /** Phiếu đã phát hành/khóa — không còn thuộc nhóm "chưa xuất phiếu lương". */
@@ -583,59 +584,25 @@ const SLIP_STATUS_LABEL: Record<string, string> = {
   PAID: 'Đã chuyển khoản',
 };
 export type PaymentExportStatus = 'CONFIRMED' | 'PAID' | 'UNPUBLISHED';
-/** Kỳ lương đã qua bước ĐỐI SOÁT (trở lên) — đợt đủ điều kiện xuất PAYMENT. */
-export const RECONCILED_RUN_STATUSES = new Set(PAYROLL_RECONCILED_STATUSES);
-/** Ngữ cảnh tra kỳ lương cho phiếu (để biết phiếu thuộc đợt nào & đợt đã đối soát chưa). */
-export interface PaymentFilterCtx {
-  /** run_id → trạng thái kỳ lương (RECONCILED/APPROVED/PUBLISHED/PAID/DRAFT…). */
-  runStatusById?: Map<string, string>;
-  /** run_id → đợt của kỳ lương (STORE / TONG_HOP / ALL). */
-  runBatchById?: Map<string, string>;
-  /** Kỳ có ít nhất 1 run TÍNH RIÊNG THEO ĐỢT (STORE/TONG_HOP) — nếu không, dùng kỳ gộp cũ. */
-  hasBatchRuns?: boolean;
-}
 /**
- * Phiếu có thuộc KỲ LƯƠNG đã ĐỐI SOÁT không.
- * - Kỳ đã chia đợt: chỉ nhận phiếu của run TÍNH RIÊNG THEO ĐỢT. Phiếu nằm trong
- *   run GỘP cũ (batch ALL) bị loại — tránh lôi khối chưa đối soát vào file.
- * - Kỳ cũ chưa chia đợt: chỉ cần run đã đối soát.
+ * Phiếu CHƯA XUẤT PHIẾU LƯƠNG = chưa gửi cho NV (DRAFT / đã đối soát / GĐ duyệt).
+ * Cố ý KHÔNG phụ thuộc trạng thái KỲ LƯƠNG: kế toán cần file này để xuất/gửi
+ * phiếu lương TRƯỚC, rồi mới Đối soát → chuyển khoản.
  */
-export function isSlipRunReconciled(slip: any, ctx?: PaymentFilterCtx): boolean {
-  const runId = String(slip?.run_id || '');
-  const runSt = String(ctx?.runStatusById?.get(runId) || '').toUpperCase();
-  if (!RECONCILED_RUN_STATUSES.has(runSt)) return String(slip?.status || '').toUpperCase() === 'RECONCILED';
-  if (ctx?.hasBatchRuns) {
-    const rb = String(ctx?.runBatchById?.get(runId) || '').toUpperCase();
-    return rb === 'STORE' || rb === 'TONG_HOP';
-  }
-  return true;
-}
-/** Phiếu thuộc đợt/kỳ đã đối soát (hoặc phiếu CONFIRMED/PAID dữ liệu cũ) mới được vào file Payment. */
-export function isSlipReadyForPayment(slip: any, ctx?: PaymentFilterCtx): boolean {
-  const st = String(slip?.status || '').toUpperCase();
-  if (st === 'CONFIRMED' || st === 'PAID') return true;
-  return isSlipRunReconciled(slip, ctx);
-}
-/**
- * Phiếu CHƯA XUẤT PHIẾU LƯƠNG: KỲ LƯƠNG đã ĐỐI SOÁT nhưng phiếu chưa gửi NV.
- * Lưu ý: "Đối soát" là trạng thái của KỲ LƯƠNG (run) — phiếu từng NV vẫn DRAFT
- * cho tới khi Kế toán bấm Gửi NV, nên phải tra theo `run_id`.
- */
-export function isUnpublishedReconciledSlip(s: any, ctx?: PaymentFilterCtx): boolean {
-  if (SLIP_ISSUED_STATUSES.has(String(s?.status || '').toUpperCase())) return false;
-  return isSlipRunReconciled(s, ctx);
+export function isUnpublishedSlip(s: any): boolean {
+  return !SLIP_ISSUED_STATUSES.has(String(s?.status || '').toUpperCase());
 }
 /** Lọc phiếu theo file PAYMENT cần xuất (dùng chung cho Excel + đếm số lượng). */
-export function filterPaymentExportSlips(slips: any[], statusFilter?: PaymentExportStatus, ctx?: PaymentFilterCtx): any[] {
+export function filterPaymentExportSlips(slips: any[], statusFilter?: PaymentExportStatus): any[] {
   return (slips || []).filter(s => {
     const st = String(s?.status || '').toUpperCase();
-    if (statusFilter === 'UNPUBLISHED') return isUnpublishedReconciledSlip(s, ctx);
+    if (statusFilter === 'UNPUBLISHED') return isUnpublishedSlip(s);
     if (statusFilter) return st === statusFilter;
     return ['CONFIRMED', 'PAID'].includes(st);
   });
 }
-export async function buildPaymentExportXlsx(period: string, slips: any[], empMap: Map<string, any>, statusFilter?: PaymentExportStatus, blockLabel?: string, ctx?: PaymentFilterCtx): Promise<Buffer> {
-  const all = filterPaymentExportSlips(slips, statusFilter, ctx);
+export async function buildPaymentExportXlsx(period: string, slips: any[], empMap: Map<string, any>, statusFilter?: PaymentExportStatus, blockLabel?: string): Promise<Buffer> {
+  const all = filterPaymentExportSlips(slips, statusFilter);
   const byBranch = groupByBranch(all, (s: any) => empMap.get(String(s?.employee_id))?.default_branch_id || s?.branch_id);
   const wb = newWorkbook();
   const COLS = ['STT', 'MÃ NV', 'HỌ TÊN', 'CHI NHÁNH', 'GIỜ CÔNG', 'LƯƠNG CA', 'LCB (THÁNG)', 'OT THÊM', 'BONUS', 'TỔNG CỘNG', 'TRỪ KPI/PHẠT', 'ỨNG LƯƠNG', 'TRỪ ĐỒNG PHỤC', 'TỔNG LƯƠNG', 'THỰC LÃNH', 'NGÂN HÀNG', 'SỐ TÀI KHOẢN', 'CHỦ TÀI KHOẢN', 'TRẠNG THÁI'];
