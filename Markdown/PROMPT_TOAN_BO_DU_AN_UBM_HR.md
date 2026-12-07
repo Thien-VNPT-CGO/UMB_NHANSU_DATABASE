@@ -334,6 +334,7 @@ Chuẩn thực thể: `id` bất biến, `version` tăng (optimistic lock), `cre
 | `POST /payroll/:run/reconcile` / `/approve` / `/publish` / `/mark-paid` | Đối soát → duyệt (chặn `SEPARATION_OF_DUTIES` nếu duyệt == tạo) → phát hành (`payroll.published`) → chốt trả |
 | `GET /payroll/period-slips/:period`, `POST …/ensure` | Phiếu từng NV / bảo đảm đủ hàng NV |
 | `POST /payroll/slips/:id/sign`, `/fast-sign`, `/publish`, `/return`, `/mark-paid` | Ký 3 bên (`lap`/`quanly`/`nhanvien`) / ký nhanh / phát phiếu / trả về DRAFT / ghi đã chuyển |
+| `POST /payroll/slips/return-bulk` | Thu hồi hàng loạt phiếu đã gửi NV (`PUBLISHED`) / đang khiếu nại (`COMPLAINED`) về DRAFT (`{ itemIds: string[] }`); phiếu `CONFIRMED`/`PAID` bị khóa, trả về trong `skipped` |
 | `POST /payroll/:run/publish-all-slips` | Phát hành toàn bộ phiếu kỳ |
 | `GET/PUT /payroll/signature-templates` | Mẫu chữ ký mặc định |
 | `GET/PUT /payroll/bank-config`, `PUT /payroll/slips/:id/bank` | TK công ty + thông tin ngân hàng trên phiếu (VietQR) |

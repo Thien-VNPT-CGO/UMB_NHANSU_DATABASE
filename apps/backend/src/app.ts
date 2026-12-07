@@ -3198,41 +3198,20 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         throw new Error('SALARY_CONFIG_NOT_PERSISTED: Không đọc lại được cấu hình lương vừa lưu.');
       }
       // Đồng bộ lương NV này trên toàn hệ thống: xóa cache bảng công + đẩy Sheets
-      // + bắn realtime payroll/employees (admin + cổng NV tự tải lại, không chờ F5).
+      // + bắn realtime employees (admin + cổng NV tự tải lại hồ sơ/cấu hình).
+      // KHÔNG bắn realtime payroll và KHÔNG tự tính lại phiếu ở đây: cấu hình chỉ là
+      // hồ sơ gốc, kỳ lương/phiếu lương chỉ đổi khi Kế toán bấm "Tính lương" đúng kỳ
+      // đang xử lý (tránh việc lưu cấu hình lại âm thầm đổi số phiếu kỳ hiện tại).
       let salarySync: { ok: boolean; at: string } | undefined;
       try {
         if (typeof payrollService.syncEmployeeSalary === 'function') {
-          salarySync = payrollService.syncEmployeeSalary(employeeId, { action: 'salary-config', actorId: req.user!.id });
+          salarySync = payrollService.syncEmployeeSalary(employeeId, { action: 'salary-config', actorId: req.user!.id, payrollRealtime: false });
         } else {
           broadcastUpdate('employees', { action: 'salary-config', employeeId });
         }
       } catch { broadcastUpdate('employees', { action: 'salary-config', employeeId }); }
-      // Kỳ hiện tại có phiếu DRAFT (hoặc chưa có) thì tính lại ngay để phiếu +
-      // Payment + B4 đổi theo lương mới — trước đây chỉ đổi cấu hình, phiếu cũ
-      // vẫn giữ số cũ khiến người dùng tưởng "không cập nhật". Kỳ đã ký/PAID
-      // không đụng (số đã cam kết).
-      let recalc: { period: string; action: string; error?: string } | undefined;
-      try {
-        const curPeriod = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 7);
-        const periodData: any = await payrollService.getPeriodSlips(curPeriod).catch(() => null);
-        const slips: any[] = periodData?.slips || [];
-        const locked = slips.some((s: any) => ['CONFIRMED', 'PAID'].includes(String(s?.status || '').toUpperCase()));
-        if (slips.length === 0) {
-          // Chưa có phiếu kỳ này: không tạo kỳ vội — Kế toán bấm Tính lương khi chốt.
-          recalc = { period: curPeriod, action: 'no_slips' };
-        } else if (!locked) {
-          const calcRes: any = await payrollService.calculateFormulaPayroll(curPeriod, '*', req.user!.id);
-          recalc = { period: curPeriod, action: 'recalculated' };
-          void calcRes;
-        } else {
-          recalc = { period: curPeriod, action: 'skip_locked' };
-        }
-      } catch (e: any) {
-        recalc = { period: '', action: 'error', error: String(e?.message || e).slice(0, 200) };
-      }
       // Đẩy CAU_HINH_HE_THONG lên Google Sheets (chế độ PostgreSQL Sheets là export-only)
-      // và trả về kết quả THẬT. Đặt SAU realtime để cổng nhân viên/admin nhận số mới
-      // ngay, không phải chờ lượt ghi Sheet (có thể tới 15s).
+      // và trả về kết quả THẬT.
       const sheetsSync = await salaryConfigService.pushToGoogleSheets();
       res.json({
         success: true,
@@ -3241,7 +3220,8 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         config: savedConfig || entry,
         sheetsSync,
         salarySync,
-        recalc,
+        // Không tự tính lại phiếu/kỳ lương: cấu hình áp dụng từ lần Tính lương tới.
+        recalc: { period: '', action: 'skipped_config_only' },
       });
     } catch (err: any) {
       const msg = String(err?.message || '');
@@ -8936,6 +8916,36 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       res.json(withStage(updated));
     } catch (err: any) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Kế toán THU HỒI HÀNG LOẠT phiếu đã gửi NV (PUBLISHED) hoặc đang khiếu nại (COMPLAINED)
+  // về DRAFT để kiểm tra/sửa rồi ký & gửi lại. Phiếu NV đã ký (CONFIRMED) hoặc đã
+  // chuyển khoản (PAID) bị KHÓA — service tự từ chối và trả về danh sách `skipped`.
+  // Xử lý gộp 1 lượt hàng đợi + 1 thông báo để kỳ nhiều phiếu không bị timeout.
+  app.post('/payroll/slips/return-bulk', authMiddleware, requireRole(['ADMIN', 'FINANCE']), async (req: AuthenticatedRequest, res) => {
+    try {
+      const raw = Array.isArray(req.body?.itemIds) ? req.body.itemIds : [];
+      const itemIds = [...new Set<string>(
+        raw.map((x: any) => String(x || '').trim()).filter(Boolean),
+      )].slice(0, 500);
+      if (itemIds.length === 0) {
+        return res.status(400).json({ error: 'NO_SLIPS_SELECTED', message: 'Chưa chọn phiếu nào để thu hồi.' });
+      }
+      const returned: string[] = [];
+      const skipped: Array<{ itemId: string; reason: string }> = [];
+      const result: any = await payrollService.returnSlipsBulk(itemIds, req.user!.id);
+      const bulk = (result as any)?.result ?? result;
+      const okIds: string[] = Array.isArray(bulk?.returned) ? bulk.returned.map((x: any) => String(x)) : [];
+      const skipList: any[] = Array.isArray(bulk?.skipped) ? bulk.skipped : [];
+      returned.push(...okIds);
+      for (const s of skipList) skipped.push({ itemId: String(s?.itemId || ''), reason: String(s?.reason || '') });
+      if (returned.length > 0) {
+        broadcastUpdate('payroll', { action: 'return-bulk', count: returned.length });
+      }
+      res.json({ success: returned.length > 0, total: itemIds.length, returned, skipped });
+    } catch (err: any) {
+      res.status(400).json({ error: 'RETURN_BULK_FAILED', message: err?.message || 'Thu hồi hàng loạt thất bại.' });
     }
   });
 

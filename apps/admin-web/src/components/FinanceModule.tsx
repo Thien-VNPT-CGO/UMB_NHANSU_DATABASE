@@ -667,6 +667,45 @@ export default function FinanceModule(props: FinanceModuleProps) {
   }, [post, showToast, refreshCurrentTab, slips, allEmployees]);
   const publishSlip = useCallback(async (itemId: string) => { if (!window.confirm('Gửi phiếu này đến nhân viên? Phiếu bắt buộc đủ 2 chữ ký Kế toán + Giám đốc (đã đủ mới hiện nút Gửi). Sau khi gửi, nhân viên sẽ thấy ghi chú phạt đầy đủ và ký xác nhận chữ ký thứ 3.')) return; try { await post(`/payroll/slips/${encodeURIComponent(itemId)}/publish`, {}); showToast('Đã gửi phiếu lương đến nhân viên (đủ 2 chữ ký KT + GĐ)'); refreshCurrentTab(); } catch (e: any) { showToast(e?.message || 'Gửi thất bại'); } }, [post, showToast, refreshCurrentTab]);
   const returnSlip = useCallback(async (itemId: string) => { const reason = window.prompt('Thu hồi phiếu về DRAFT để kiểm tra lại? Vui lòng ghi lý do (hiển thị audit):', 'Kiểm tra lại sau khiếu nại chưa đúng'); if (reason === null) return; try { await post(`/payroll/slips/${encodeURIComponent(itemId)}/return`, {}); showToast('Đã hoàn phiếu về DRAFT — kiểm tra lại rồi ký/gửi lại'); refreshCurrentTab(); } catch (e: any) { showToast(e?.message || 'Hoàn phiếu thất bại'); } }, [post, showToast, refreshCurrentTab]);
+
+  /**
+   * Thu hồi HÀNG LOẠT các phiếu đã gửi NV (PUBLISHED) hoặc NV đang khiếu nại
+   * (COMPLAINED) về DRAFT. Phiếu NV đã ký (CONFIRMED) / đã chuyển khoản (PAID)
+   * bị khóa — server tự bỏ qua và trả về danh sách `skipped`.
+   * Chỉ gọi 1 request để tránh bắn N lần realtime/thông báo rời rạc.
+   */
+  const returnSlipsBulk = useCallback(async (targets: any[], label: string) => {
+    const ids = [...new Set(
+      (targets || [])
+        .filter((s: any) => ['PUBLISHED', 'COMPLAINED'].includes(String(s?.status || '').toUpperCase()))
+        .map((s: any) => String(s?.item_id || '').trim())
+        .filter(Boolean),
+    )];
+    if (!ids.length) {
+      showToast(`${label}: không có phiếu nào đã gửi NV / đang khiếu nại để thu hồi (phiếu đã ký hoặc đã chuyển khoản bị khóa).`);
+      return;
+    }
+    if (!window.confirm(
+      `THU HỒI HÀNG LOẠT ${ids.length} phiếu ${label} về DRAFT?\n\n` +
+      `• Áp dụng cho phiếu ĐÃ GỬI NV hoặc NV ĐANG KHIẾU NẠI.\n` +
+      `• Phiếu NV đã ký xác nhận (CONFIRMED) hoặc đã chuyển khoản (PAID) bị KHÓA, không thu hồi được.\n` +
+      `• Phiếu về DRAFT sẽ xóa chữ ký KT + NV để ký/gửi lại (giữ chữ ký Giám đốc).`,
+    )) return;
+    try {
+      const r: any = await post('/payroll/slips/return-bulk', { itemIds: ids });
+      const ok = Array.isArray(r?.returned) ? r.returned.length : 0;
+      const skipped = Array.isArray(r?.skipped) ? r.skipped : [];
+      showToast(`${label}: đã thu hồi ${ok}/${ids.length} phiếu về DRAFT${skipped.length ? ` — bỏ qua ${skipped.length}: ${String(skipped[0]?.reason || '').slice(0, 90)}` : ''}`);
+      refreshCurrentTab();
+    } catch (e: any) {
+      showToast(e?.message || 'Thu hồi hàng loạt thất bại');
+    }
+  }, [post, showToast, refreshCurrentTab]);
+  const returnSlipAll = useCallback(() => returnSlipsBulk(slips || [], 'toàn bộ danh sách'), [returnSlipsBulk, slips]);
+  const returnSlipBranch = useCallback((branchId: string, branchLabel: string) => {
+    const rows = (slips || []).filter((s: any) => String(slipBranchId(s, allEmployees)) === String(branchId));
+    return returnSlipsBulk(rows, `chi nhánh ${branchLabel}`);
+  }, [returnSlipsBulk, slips, allEmployees]);
   const markPaidSlip = useCallback(async (itemId: string) => { if (!window.confirm('Xác nhận ĐÃ CHUYỂN KHOẢN? Phiếu sẽ bị KHÓA và đồng bộ PDF lên Google Drive 04.')) return; try { const r = await post(`/payroll/slips/${encodeURIComponent(itemId)}/mark-paid`, {}); showToast('Đã chuyển khoản — phiếu khóa & đồng bộ Drive 04' + (r?.driveSync?.ok ? ' ✓' : '')); refreshCurrentTab(); } catch (e: any) { showToast(e?.message || 'Thanh toán thất bại'); } }, [post, showToast, refreshCurrentTab]);
   const calendarLabel = useMemo(() => { const p = parsePeriod(month); return p ? `THÁNG ${String(p.month).padStart(2, '0')}` : 'THÁNG'; }, [month]);
   const syncMonthDrive = useCallback(async () => {
@@ -1297,7 +1336,7 @@ export default function FinanceModule(props: FinanceModuleProps) {
           {activeTab === 'fin-calculate' && <CalculateTab month={month} formula={formula} setFormula={setFormula} inputs={monthInputs} inputsLoading={inputsLoading} allEmployees={allEmployees} finSheet={finSheet} finSheetLoading={finSheetLoading} salaryConfigs={salaryConfigs} saveFormula={saveFormula} upsertInput={upsertInput} saveAllInputs={saveAllInputs} loadFormula={loadFormula} loadInputs={loadInputs} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} runs={runs} workflow={workflow} inputsSaving={inputsSaving} pendingCount={pendingCount} inputsSavedAt={inputsSavedAt} cols={colsVisible('fin-calculate')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-calculate']} />}
           {activeTab === 'fin-payroll-sheet' && <PayrollSheetTab month={month} slips={slips} allEmployees={allEmployees} formatVND={formatVND} stageBadge={stageBadge} cols={colsVisible('fin-payroll-sheet')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-sheet']} />}
           {activeTab === 'fin-payroll-periods' && <PayrollPeriodsTab month={month} runs={runs} runsLoading={runsLoading} loadRuns={loadRuns} slips={slips} allEmployees={allEmployees} formatVND={formatVND} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} payRunAction={payRunAction} onNavigateTab={goTab} inputs={monthInputs} loadInputs={loadInputs} loadSlips={loadSlips} showToast={showToast} financeEditable={isFinance} workflow={workflow} currentUser={currentUser} cols={payrollPeriodsCols} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-periods']} />}
-          {activeTab === 'fin-payslips' && <PayslipsTab month={month} slips={slips} slipsLoading={slipsLoading} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} stageBadge={stageBadge} slipQrUrl={slipQrUrl} fastSignLap={fastSignLap} fastSignLapAll={fastSignLapAll} fastSignLapBranch={fastSignLapBranch} publishBranch={publishBranch} publishSlip={publishSlip} returnSlip={returnSlip} markPaidSlip={markPaidSlip} syncSlipDrive={syncSlipDrive} downloadSlipPdf={downloadSlipPdf} cols={colsVisible('fin-payslips')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payslips']} />}
+          {activeTab === 'fin-payslips' && <PayslipsTab month={month} slips={slips} slipsLoading={slipsLoading} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} stageBadge={stageBadge} slipQrUrl={slipQrUrl} fastSignLap={fastSignLap} fastSignLapAll={fastSignLapAll} fastSignLapBranch={fastSignLapBranch} publishBranch={publishBranch} publishSlip={publishSlip} returnSlip={returnSlip} returnSlipAll={returnSlipAll} returnSlipBranch={returnSlipBranch} markPaidSlip={markPaidSlip} syncSlipDrive={syncSlipDrive} downloadSlipPdf={downloadSlipPdf} cols={colsVisible('fin-payslips')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payslips']} />}
           {activeTab === 'fin-payment' && <PaymentTab month={month} slips={slips} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} slipQrUrl={slipQrUrl} markPaidSlip={markPaidSlip} downloadSlipPdf={downloadSlipPdf} exportPaymentFile={exportPaymentFile} readOnly={contentReadOnly} cols={colsVisible('fin-payment')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payment']} />}
           {activeTab === 'fin-signatures' && <SignatureTemplatesTab currentUser={currentUser} showToast={showToast} />}
           {activeTab === 'fin-rate-adjust' && <RateAdjustTab month={month} currentUser={currentUser} showToast={showToast} cols={colsVisible('fin-rate-adjust')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-rate-adjust']} />}
@@ -2746,7 +2785,7 @@ const STAGE_FILTERS = [
   { key: 'PAID', label: 'Đã chuyển khoản' },
 ];
 
-function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, loadSlips, stageBadge, slipQrUrl, fastSignLap, fastSignLapAll, fastSignLapBranch, publishBranch, publishSlip, returnSlip, markPaidSlip, syncSlipDrive, downloadSlipPdf, cols, onToggleCol, onShowAllCols, colVis, colVisSaving, colDefs }: any) {
+function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, loadSlips, stageBadge, slipQrUrl, fastSignLap, fastSignLapAll, fastSignLapBranch, publishBranch, publishSlip, returnSlip, returnSlipAll, returnSlipBranch, markPaidSlip, syncSlipDrive, downloadSlipPdf, cols, onToggleCol, onShowAllCols, colVis, colVisSaving, colDefs }: any) {
   const [stageFilter, setStageFilter] = useState('ALL');
   const [q, setQ] = useState('');
   const show = cols?.show || (() => true);
@@ -2763,11 +2802,23 @@ function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, load
   }, [slips, allEmployees, q, stageFilter]);
   const confirmedCount = slips.filter((s: any) => String(s?.status) === 'CONFIRMED' || s?.sign_nhanvien).length;
   const paidCount = slips.filter((s: any) => String(s?.status) === 'PAID').length;
+  const returnableCount = slips.filter((s: any) => ['PUBLISHED', 'COMPLAINED'].includes(String(s?.status || '').toUpperCase())).length;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <TabHead step={7} title="Phiếu lương — KT ký → GĐ → NV ký / khiếu nại" desc="Luồng ký 3 bên theo đúng thứ tự: Kế toán lập & ký → Giám đốc ký duyệt → Kế toán gửi NV → Nhân viên ký (xác nhận đúng → phiếu trả về KT + PDF lên Drive 04) → Kế toán bấm ĐÃ CHUYỂN KHOẢN (phiếu khóa vĩnh viễn). NV khiếu nại → phiếu trả về KT kiểm tra lại (COMPLAINED).">
         <button type="button" className="fin-btn fin-btn-primary fin-btn-sm" onClick={() => fastSignLapAll?.()} title="Ký lập bằng chữ ký mẫu cho mọi phiếu DRAFT chưa có chữ ký Kế toán. Giám đốc sẽ thấy phiếu ngay sau khi Kế toán ký.">
           <PenTool size={13} /> Ký lập hàng loạt (KT)
+        </button>
+        <button
+          type="button"
+          className="fin-btn fin-btn-amber fin-btn-sm"
+          onClick={() => returnSlipAll?.()}
+          disabled={returnableCount === 0}
+          title={returnableCount === 0
+            ? 'Không có phiếu nào đã gửi NV / đang khiếu nại để thu hồi (phiếu đã ký hoặc đã chuyển khoản bị khóa).'
+            : `Thu hồi ${returnableCount} phiếu đã gửi NV / đang khiếu nại về DRAFT để kiểm tra và gửi lại.`}
+        >
+          <RefreshCw size={13} /> Thu hồi hàng loạt ({returnableCount})
         </button>
       </TabHead>
 
@@ -2807,6 +2858,7 @@ function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, load
                   const COLS = FIN_COL_HEADER_COUNT('fin-payslips', colDefs, cols);
                   const branchPendingSign = (g.rows || []).filter((r: any) => String(r.status || '').toUpperCase() === 'DRAFT' && !r.sign_lap).length;
                   const branchReadySend = (g.rows || []).filter((r: any) => r.sign_lap && r.sign_giamdoc && String(r.status || '') === 'DRAFT').length;
+                  const branchReturnable = (g.rows || []).filter((r: any) => ['PUBLISHED', 'COMPLAINED'].includes(String(r.status || '').toUpperCase())).length;
                   return (
                     <React.Fragment key={g.id}>
                       <BranchBandRow label={branchLabelOf(g.id)} count={g.rows.length} cols={COLS} totalText={`THỰC LÃNH ${formatVND(gs.thuc)} · TỔNG CỘNG ${formatVND(gs.tongCong)} · ${r1(gs.gio).toFixed(1)} giờ`}>
@@ -2822,6 +2874,11 @@ function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, load
                             </button>
                             <span style={{ fontSize: 9.5, color: '#047857', fontWeight: 700 }}>✓ {branchReadySend} phiếu đủ 2 ký</span>
                           </>
+                        )}
+                        {branchReturnable > 0 && returnSlipBranch && (
+                          <button type="button" className="fin-btn fin-btn-amber fin-btn-sm" onClick={() => returnSlipBranch(g.id, branchLabelOf(g.id))} title={`Thu hồi ${branchReturnable} phiếu đã gửi NV / đang khiếu nại của chi nhánh này về DRAFT`}>
+                            <RefreshCw size={12} /> Thu hồi hàng loạt CN ({branchReturnable})
+                          </button>
                         )}
                       </BranchBandRow>
                       {g.rows.map((s: any, idx: number) => {

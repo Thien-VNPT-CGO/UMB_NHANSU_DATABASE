@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DollarSign, RefreshCw, Save, Search, CheckCircle2, AlertTriangle, Building2, Lock, Wallet } from 'lucide-react';
+import { DollarSign, RefreshCw, Save, Search, CheckCircle2, AlertTriangle, Building2, Lock, Wallet, Clock } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { effectivePayMode, getErrorCode, isPayModeLockedToGroup, payModeLabel, type PayMode } from '@ubm/shared';
 import {
@@ -304,6 +304,15 @@ export const SalaryConfigView: React.FC<{ currentUser: any; cols?: any; onToggle
           Bạn chỉ có quyền XEM cấu hình lương. Lương cơ bản + phụ cấp do Kế toán (FINANCE) hoặc Admin cấu hình.
         </div>
       )}
+
+      {/* Chính sách áp dụng: cấu hình là hồ sơ gốc, không tự đổi phiếu lương */}
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 14px', backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 'var(--radius-sm)', color: '#1E40AF', fontSize: '12px', fontWeight: 600 }}>
+        <Clock size={14} style={{ marginTop: 1, flexShrink: 0 }} />
+        <span>
+          Bấm <strong>Lưu</strong> chỉ cập nhật <strong>hồ sơ lương gốc</strong> — hệ thống <strong>không tự tính lại</strong> phiếu/kỳ lương hiện có.
+          Lương mới chỉ áp dụng khi Kế toán bấm <strong>Tính lương</strong> cho đúng kỳ đang xử lý (phiếu đã ký/đã trả giữ nguyên).
+        </span>
+      </div>
 
       {/* Notice */}
       {notice && (() => {

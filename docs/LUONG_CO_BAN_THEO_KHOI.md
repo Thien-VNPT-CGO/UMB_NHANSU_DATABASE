@@ -63,5 +63,7 @@
 
 ## Lưu ý
 
+- **Lưu cấu hình lương KHÔNG tự tính lại phiếu/kỳ lương.** Cấu hình chỉ là hồ sơ gốc; phiếu lương chỉ thay đổi khi Kế toán bấm **Tính lương** cho đúng kỳ đang xử lý. Phiếu đã ký/đã trả giữ nguyên số đã cam kết.
 - Phiếu lương in có thêm dòng **Phụ cấp** và hiển thị **Hình thức** (Theo ca / Theo tháng).
 - Chưa tự động chốt kỳ lương: kế toán vẫn bấm tính lương và có thể sửa tay từng NV.
+- Tab **Phiếu lương** có nút **Ký lập hàng loạt (KT)** (toàn kỳ + từng chi nhánh) và nút **Thu hồi hàng loạt** (toàn kỳ + từng chi nhánh) để đưa các phiếu đã gửi NV / đang khiếu nại về DRAFT; phiếu NV đã ký (CONFIRMED) hoặc đã chuyển khoản (PAID) bị khóa, không thu hồi được.

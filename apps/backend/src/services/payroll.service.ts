@@ -407,15 +407,20 @@ export class PayrollService {
    *    (hồ sơ/cấu hình lương) kèm employeeId để cả 2 cổng web tải lại ngay.
    * Không tạo/sửa phiếu ở đây — phiếu là snapshot, vẫn cần Tính lương để chốt kỳ.
    */
-  public syncEmployeeSalary(employeeId: string, opts?: { action?: string; actorId?: string }): { ok: boolean; at: string } {
+  public syncEmployeeSalary(employeeId: string, opts?: { action?: string; actorId?: string; payrollRealtime?: boolean }): { ok: boolean; at: string } {
     const at = new Date().toISOString();
     try { this.invalidateFinanceTimesheetCache(); } catch { /* noop */ }
     try { this.scheduleFinanceToSheetsSync(2_000); } catch { /* noop */ }
     try {
       const action = String(opts?.action || 'salary-config');
-      this.notifySlipsChanged(action, { employeeId, at });
       this.io?.emit?.('data:updated', { entity: 'employees', data: { action, employeeId, at }, timestamp: at });
-      this.io?.emit?.('data:updated', { entity: 'payroll', data: { action, employeeId, at }, timestamp: at });
+      // Cấu hình lương (salary-config) chỉ lưu hồ sơ gốc — KHÔNG bắn payroll/payslips
+      // để không kéo các tab phiếu lương tải lại như thể phiếu vừa bị tính lại.
+      // Điều chỉnh đơn giá ca vẫn cần payroll realtime (mặc định bật).
+      if (opts?.payrollRealtime !== false) {
+        this.notifySlipsChanged(action, { employeeId, at });
+        this.io?.emit?.('data:updated', { entity: 'payroll', data: { action, employeeId, at }, timestamp: at });
+      }
     } catch { /* noop */ }
     return { ok: true, at };
   }
@@ -2392,6 +2397,81 @@ export class PayrollService {
         severity: 'SYSTEM',
         title: `↩️ Phiếu lương kỳ ${returnedSlip.period} đã được thu hồi để kiểm tra lại!`,
         summary: `Kế toán đã thu hồi phiếu lương kỳ ${returnedSlip.period} để kiểm tra lại${wasComplained && (out as any)?.complaint_at ? ` sau khi bạn khiếu nại` : ''}. Phiếu mới sẽ được gửi lại sau, bạn không cần ký phiếu cũ.`,
+        targetPath: '/notifs_salary',
+        actorId,
+      }).catch(() => null);
+    }
+    return out;
+  }
+
+  /**
+   * THU HỒI HÀNG LOẠT phiếu đã gửi NV (PUBLISHED) / đang khiếu nại (COMPLAINED)
+   * về DRAFT. Dùng 1 lượt hàng đợi + 1 lần bắn realtime + 1 thông báo gộp thay vì
+   * gọi returnSlip N lần (tránh timeout 60s khi kỳ có nhiều phiếu).
+   * Phiếu CONFIRMED/PAID bị khóa — trả về trong `skipped` kèm lý do.
+   */
+  async returnSlipsBulk(itemIds: string[], actorId: string) {
+    const ids = [...new Set((itemIds || []).map(x => String(x || '').trim()).filter(Boolean))];
+    const returned: string[] = [];
+    const skipped: Array<{ itemId: string; reason: string }> = [];
+    const notifyEmpIds = new Set<string>();
+    const periods = new Set<string>();
+    const out = await singleWriterQueue.enqueue({
+      entityType: 'PHIEU_LUONG',
+      entityId: `BULK_RETURN_${Date.now()}`,
+      actorId,
+      priority: 'high',
+      execute: async () => {
+        for (const itemId of ids) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            const slip: any = await this.repo.getPayslipById(itemId);
+            if (!slip) { skipped.push({ itemId, reason: 'PAYSLIP_NOT_FOUND: không tìm thấy phiếu' }); continue; }
+            const st = String(slip.status || '').toUpperCase();
+            if (st !== 'PUBLISHED' && st !== 'COMPLAINED') {
+              skipped.push({
+                itemId,
+                reason: `SLIP_NOT_RETURNABLE: phiếu đang ở trạng thái ${slip.status || '—'}. Phiếu NV đã ký (CONFIRMED) hoặc đã chuyển khoản (PAID) bị khóa, không thu hồi được.`,
+              });
+              continue;
+            }
+            const wasComplained = st === 'COMPLAINED';
+            // eslint-disable-next-line no-await-in-loop
+            await this.repo.updatePayslip(itemId, {
+              status: 'DRAFT',
+              sign_lap: undefined,
+              sign_quanly: undefined,
+              sign_nhanvien: undefined,
+              slip_published_at: undefined,
+              slip_confirmed_at: undefined,
+              slip_paid_at: undefined,
+              slip_paid_by: undefined,
+              complaint_status: wasComplained ? 'RESOLVED' : slip.complaint_status,
+              complaint_resolved_at: wasComplained ? new Date().toISOString() : slip.complaint_resolved_at,
+              complaint_resolved_by: wasComplained ? actorId : slip.complaint_resolved_by,
+            } as any);
+            returned.push(itemId);
+            if (slip.employee_id) notifyEmpIds.add(String(slip.employee_id));
+            if (slip.period) periods.add(String(slip.period));
+          } catch (e: any) {
+            skipped.push({ itemId, reason: String(e?.message || e).slice(0, 200) });
+          }
+        }
+        if (returned.length > 0) {
+          this.notifySlipsChanged('return-bulk', { count: returned.length });
+          this.scheduleFinanceToSheetsSync(1_500);
+        }
+        return { returned, skipped };
+      },
+    });
+    if (notifyEmpIds.size > 0 && this.notificationsService) {
+      const periodText = periods.size === 1 ? ` kỳ ${[...periods][0]}` : '';
+      await this.notificationsService.sendNotification({
+        recipientIds: [...notifyEmpIds],
+        type: 'emp.payslip',
+        severity: 'SYSTEM',
+        title: `↩️ Phiếu lương${periodText} đã được thu hồi để kiểm tra lại!`,
+        summary: `Kế toán đã thu hồi phiếu lương${periodText} của bạn để kiểm tra lại. Phiếu mới sẽ được gửi lại sau, bạn không cần ký phiếu cũ.`,
         targetPath: '/notifs_salary',
         actorId,
       }).catch(() => null);
