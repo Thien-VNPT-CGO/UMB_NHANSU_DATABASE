@@ -1757,6 +1757,13 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
   // Đổi kỳ thì đóng bảng toàn màn hình để tránh nhập nhầm tháng.
   useEffect(() => { setManualFull(false); }, [month]);
   const show = cols?.show || (() => true);
+  // Số cột THẬT của bảng nhập tay (chỉ các cột bảng này render). Trước đây dùng
+  // financeColHeaderCount của cả tab (gồm b1–b4 không render) nên dòng CỘNG/TỔNG
+  // bị lệch cột và tràn sang phải. Tách riêng để colSpan luôn khớp.
+  const MANUAL_LEAD_FIELDS = ['stt', 'code', 'name', 'branch'];
+  const MANUAL_VALUE_FIELDS = ['luong_cb', 'phu_cap', 'ot_extra', 'bonus_extra', 'ung_luong', 'tru_kpi', 'dong_phuc'];
+  const manualLeadCount = MANUAL_LEAD_FIELDS.filter(k => show(k)).length;
+  const manualColCount = manualLeadCount + MANUAL_VALUE_FIELDS.filter(k => show(k)).length + (show('note') ? 1 : 0);
   const fmt = useCallback((n: any) => `${Math.round(Number(n) || 0).toLocaleString('vi-VN')}đ`, []);
   const allEmps = useMemo(() => (Array.isArray(allEmployees) ? allEmployees : []), [allEmployees]);
   const batchEmployees = useMemo(
@@ -2012,16 +2019,15 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
         <div className="fin-table-wrap fin-manual-scroll" style={manualFull ? undefined : { maxHeight: '62vh' }}>
           <table className="fin-table fin-manual-table" style={{ minWidth: manualFull ? 1240 : 1180 }}>
             <thead>
-              <tr>{show('stt') && <th className="ctr">STT</th>}{show('code') && <th>Mã NV</th>}{show('name') && <th>Họ tên</th>}{show('branch') && <th>Chi nhánh</th>}{show('luong_cb') && <th className="num">LCB</th>}{show('phu_cap') && <th className="num" title="Nhập tay > 0 sẽ ghi đè phụ cấp cấu hình; để trống/0 thì lấy cấu hình">Phụ cấp</th>}{show('ot_extra') && <th className="num">OT thêm</th>}{show('bonus_extra') && <th className="num">Bonus</th>}{show('ung_luong') && <th className="num">Ứng lương</th>}{show('tru_kpi') && <th className="num">Trừ KPI</th>}{show('dong_phuc') && <th className="num">Trừ ĐP</th>}{show('note') && <th style={{ minWidth: 280 }} title={`Ghi chú này chỉ thuộc kỳ ${periodLabel(month)} — sang tháng mới sẽ trống để nhập ghi chú mới`}>Ghi chú — chỉ lưu tháng này</th>}</tr>
+              <tr>{show('stt') && <th className="ctr">STT</th>}{show('code') && <th>Mã NV</th>}{show('name') && <th>Họ tên</th>}{show('branch') && <th>Chi nhánh</th>}{show('luong_cb') && <th className="num">LCB</th>}{show('phu_cap') && <th className="num" title="Nhập tay > 0 sẽ ghi đè phụ cấp cấu hình; để trống/0 thì lấy cấu hình">Phụ cấp</th>}{show('ot_extra') && <th className="num">OT thêm</th>}{show('bonus_extra') && <th className="num">Bonus</th>}{show('ung_luong') && <th className="num">Ứng lương</th>}{show('tru_kpi') && <th className="num">Trừ KPI</th>}{show('dong_phuc') && <th className="num">Trừ ĐP</th>}{show('note') && <th className="fin-manual-notecol" style={{ minWidth: 300 }} title={`Ghi chú này chỉ thuộc kỳ ${periodLabel(month)} — sang tháng mới sẽ trống để nhập ghi chú mới`}>Ghi chú — chỉ lưu tháng này</th>}</tr>
             </thead>
             <tbody>
               {groups.map(g => {
                 const gInps = g.rows.map((emp: any) => rowInput(emp.employee_id));
                 const gSum = (k: string) => gInps.reduce((s: number, x: any) => s + (Number(x?.[k]) || 0), 0);
-                const colCount = FIN_COL_HEADER_COUNT('fin-calculate', colDefs, cols);
                 return (
                 <React.Fragment key={g.id}>
-                  <BranchBandRow label={branchLabelOf(g.id)} count={g.rows.length} cols={colCount} totalText={`LCB ${formatVND(gSum('luong_cb'))} · PC tay ${formatVND(gSum('phu_cap'))} · OT ${formatVND(gSum('ot_extra'))} · Bonus ${formatVND(gSum('bonus_extra'))} · Ứng ${formatVND(gSum('ung_luong'))} · KPI ${formatVND(gSum('tru_kpi'))} · ĐP ${formatVND(gSum('dong_phuc'))}`} />
+                  <BranchBandRow label={branchLabelOf(g.id)} count={g.rows.length} cols={manualColCount} totalText={`LCB ${formatVND(gSum('luong_cb'))} · PC tay ${formatVND(gSum('phu_cap'))} · OT ${formatVND(gSum('ot_extra'))} · Bonus ${formatVND(gSum('bonus_extra'))} · Ứng ${formatVND(gSum('ung_luong'))} · KPI ${formatVND(gSum('tru_kpi'))} · ĐP ${formatVND(gSum('dong_phuc'))}`} />
                   {g.rows.map((emp: any, idx: number) => {
                     const inp = rowInput(emp.employee_id);
                     const autoUniform = uniformByEmp.get(String(emp.employee_id));
@@ -2061,6 +2067,13 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
                           onChange={v => upsertInput(emp.employee_id, field, v.target.value)} aria-label={field} />
                       );
                     };
+                    const noteText = String(inp.note ?? '');
+                    // Tự giãn chiều cao theo nội dung (~42 ký tự/dòng) để ghi chú dài
+                    // không bị cắt giữa dòng và không sinh thanh cuộn nhỏ trong ô.
+                    // Ô trống chỉ 1 dòng cho bảng gọn; có nội dung mới cao 2–6 dòng.
+                    const noteRows = !noteText.trim() ? 1
+                      : Math.min(6, Math.max(2, noteText.split('\n')
+                        .reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 42)), 0)));
                     return (
                       <tr key={emp.employee_id} className={idx % 2 ? 'fin-alt' : undefined}>
                         {show('stt') && <td className="ctr">{idx + 1}</td>}
@@ -2074,14 +2087,14 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
                         {show('ung_luong') && <td className="num">{cell('ung_luong')}</td>}
                         {show('tru_kpi') && <td className="num">{cell('tru_kpi')}</td>}
                         {show('dong_phuc') && <td className="num">{cell('dong_phuc')}</td>}
-                        {show('note') && <td>
-                          <textarea className="fin-input fin-manual-note" rows={2} value={inp.note ?? ''} onChange={v => upsertInput(emp.employee_id, 'note', v.target.value)} placeholder={`Ghi chú tháng ${periodLabel(month)}… (nhiều dòng)`} aria-label="Ghi chú" />
+                        {show('note') && <td className="fin-manual-notecol">
+                          <textarea className="fin-input fin-manual-note" rows={noteRows} value={inp.note ?? ''} onChange={v => upsertInput(emp.employee_id, 'note', v.target.value)} placeholder={`Ghi chú tháng ${periodLabel(month)}…`} title={noteText || undefined} aria-label="Ghi chú" />
                         </td>}
                       </tr>
                     );
                   })}
                   <tr className="fin-subtotal">
-                    <td colSpan={Math.max(0, colCount - 8)}>CỘNG {branchLabelOf(g.id).toUpperCase()} ({g.rows.length} NV)</td>
+                    <td colSpan={manualLeadCount}>CỘNG {branchLabelOf(g.id).toUpperCase()} ({g.rows.length} NV)</td>
                     {show('luong_cb') && <td className="num fin-money">{formatVND(gSum('luong_cb'))}</td>}
                     {show('phu_cap') && <td className="num fin-money">{formatVND(gSum('phu_cap'))}</td>}
                     {show('ot_extra') && <td className="num fin-money">{formatVND(gSum('ot_extra'))}</td>}
@@ -2089,15 +2102,15 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
                     {show('ung_luong') && <td className="num fin-money">{formatVND(gSum('ung_luong'))}</td>}
                     {show('tru_kpi') && <td className="num fin-money">{formatVND(gSum('tru_kpi'))}</td>}
                     {show('dong_phuc') && <td className="num fin-money">{formatVND(gSum('dong_phuc'))}</td>}
-                    <td />
+                    {show('note') && <td />}
                   </tr>
                 </React.Fragment>
                 );
               })}
-              {groups.length === 0 && <tr><td colSpan={FIN_COL_HEADER_COUNT('fin-calculate', colDefs, cols)} className="fin-empty">{q ? 'Không tìm thấy nhân viên phù hợp.' : 'Chưa có nhân viên.'}</td></tr>}
+              {groups.length === 0 && <tr><td colSpan={manualColCount} className="fin-empty">{q ? 'Không tìm thấy nhân viên phù hợp.' : 'Chưa có nhân viên.'}</td></tr>}
               {batchEmployees.length > 0 && (
                 <tr className="fin-grand">
-                  <td colSpan={Math.max(0, FIN_COL_HEADER_COUNT('fin-calculate', colDefs, cols) - 8)}>
+                  <td colSpan={manualLeadCount}>
                     {batchFilter === 'ALL' ? 'TỔNG TOÀN CÔNG TY' : `TỔNG ĐỢT ${payrollBatchLabel(batchFilter).toUpperCase()}`} ({batchEmployees.length} NV)
                   </td>
                   {show('luong_cb') && <td className="num fin-money">{formatVND(inputTotals.lcb)}</td>}
@@ -2107,7 +2120,7 @@ function CalculateTab({ month, formula, setFormula, inputs, inputsLoading, allEm
                   {show('ung_luong') && <td className="num fin-money">{formatVND(inputTotals.ung)}</td>}
                   {show('tru_kpi') && <td className="num fin-money">{formatVND(inputTotals.kpi)}</td>}
                   {show('dong_phuc') && <td className="num fin-money">{formatVND(totals.dp)}</td>}
-                  <td />
+                  {show('note') && <td />}
                 </tr>
               )}
             </tbody>
