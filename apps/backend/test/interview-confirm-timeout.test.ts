@@ -8,8 +8,9 @@ import {
 /**
  * Tự bỏ lịch PV chưa xác nhận:
  *  - Trước mốc T-30 phút: giữ lịch.
- *  - Tới mốc T-30 phút mà vẫn INVITED_INTERVIEW + đã gửi thư mời từ trước: hủy.
- *  - Đã xác nhận (CONFIRMED) hoặc thư mời gửi quá sát giờ: không đụng tới.
+ *  - Tới mốc T-30 phút mà vẫn INVITED_INTERVIEW + đã có lần gửi thư mời từ
+ *    trước: hủy (kể cả lần gửi đó lỗi — FAILED/NO_ZALO/NOT_FRIEND).
+ *  - Đã xác nhận (CONFIRMED), chưa gửi thư mời, hoặc gửi quá sát giờ: không đụng.
  */
 
 const INTERVIEW_START = new Date('2026-11-12T10:00:00+07:00').getTime();
@@ -139,16 +140,22 @@ test('chưa gửi thư mời/link xác nhận: không tự hủy', async () => {
   assert.equal(res.expired.length, 0);
 });
 
-test('gửi thư mời thất bại (chưa nhận được link): không tự hủy', async () => {
-  const candidate = makeCandidate({ zalo_invite_status: 'FAILED' });
-  const { notifications } = makeNotifications();
-  const res = await interviewConfirmTimeoutTick(
-    makeRepo(candidate),
-    notifications,
-    async () => { throw new Error('không được hủy khi thư mời gửi lỗi'); },
-    cutoffAt
-  );
-  assert.equal(res.expired.length, 0);
+test('thư mời gửi LỖI nhưng đã cố gửi trước T-30: vẫn tự hủy về Chờ xếp lịch', async () => {
+  for (const zalo_invite_status of ['FAILED', 'NO_ZALO', 'NOT_FRIEND']) {
+    const candidate = makeCandidate({ zalo_invite_status });
+    const { notifications, sent } = makeNotifications();
+    let cancelled = 0;
+    const res = await interviewConfirmTimeoutTick(
+      makeRepo(candidate),
+      notifications,
+      async () => { cancelled += 1; return candidate; },
+      cutoffAt
+    );
+    assert.equal(res.expired.length, 1, `phải hủy khi trạng thái ${zalo_invite_status}`);
+    assert.equal(cancelled, 1);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].type, 'INTERVIEW_CONFIRM_TIMEOUT');
+  }
 });
 
 test('ứng viên vừa xác nhận trong lúc quét (cancel trả null): không báo nhầm', async () => {

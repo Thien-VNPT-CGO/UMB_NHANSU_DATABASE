@@ -98,10 +98,14 @@ export async function interviewReminderTick(
  * Chỉ xử lý khi:
  *  - Hồ sơ còn INVITED_INTERVIEW (CONFIRMED thì tuyệt đối không đụng tới).
  *  - Đã qua mốc T-30 phút của lịch hiện tại.
- *  - Thư mời/link xác nhận đã GỬI THÀNH CÔNG (zalo_invite_status = SENT) và
- *    gửi TRƯỚC mốc T-30 (zalo_invite_at). Nếu gửi lỗi hoặc gửi sát giờ (sau
- *    T-30) thì chưa có đủ thời gian/khả năng để ứng viên phản hồi — không tự
- *    hủy oan; HR chủ động xử lý hoặc tick no-show cũ sẽ dọn.
+ *  - ĐÃ CÓ lần gửi thư mời/link xác nhận TRƯỚC mốc T-30 (zalo_invite_at). Không
+ *    bắt buộc lần gửi đó thành công: gửi lỗi (FAILED/NO_ZALO/NOT_FRIEND) vẫn
+ *    tính là "đã mời" — tới T-30 mà ứng viên chưa xác nhận thì phải giải phóng
+ *    slot và đưa hồ sơ về "Chờ xếp lịch" để HR liên hệ/xếp lại, thay vì giữ
+ *    slot chết tới lúc tick no-show đánh Vắng PV.
+ *  - Chỉ bỏ qua khi lịch được tạo/gửi QUÁ SÁT GIỜ (sau mốc T-30) hoặc chưa hề
+ *    gửi thư mời (HR chưa dùng luồng link xác nhận) — tránh hủy oan lịch vừa
+ *    đặt hoặc lịch HR đã chốt miệng với ứng viên.
  */
 export const INTERVIEW_CONFIRM_CUTOFF_MINUTES = 30;
 
@@ -131,10 +135,10 @@ export async function interviewConfirmTimeoutTick(
     if (startMs === null) continue;
     const cutoffMs = startMs - INTERVIEW_CONFIRM_CUTOFF_MINUTES * 60_000;
     if (nowMs < cutoffMs) continue;
-    // Chỉ hủy khi thư mời/link xác nhận đã gửi THÀNH CÔNG và gửi trước mốc
-    // hủy. Gửi lỗi (NO_ZALO/NOT_FRIEND/FAILED) thì ứng viên chưa nhận được
-    // link — không thể coi là "không chịu xác nhận".
-    if (String(c.zalo_invite_status || '').trim().toUpperCase() !== 'SENT') continue;
+    // Đã có lần gửi thư mời/link xác nhận TRƯỚC mốc hủy. Không bắt buộc trạng
+    // thái SENT: gửi lỗi (NO_ZALO/NOT_FRIEND/FAILED) vẫn phải hủy đúng T-30 để
+    // giải phóng slot và đưa hồ sơ về "Chờ xếp lịch". Lịch chưa hề gửi thư mời
+    // (HR chốt miệng) hoặc gửi sau T-30 thì bỏ qua, tránh hủy oan.
     const inviteAtMs = Date.parse(String(c.zalo_invite_at || ''));
     if (!Number.isFinite(inviteAtMs) || inviteAtMs > cutoffMs) continue;
     const timeSlot = String(c.interview_time_slot || '').slice(0, 5);
