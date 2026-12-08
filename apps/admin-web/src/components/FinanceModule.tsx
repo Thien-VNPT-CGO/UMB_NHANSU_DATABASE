@@ -335,6 +335,8 @@ export default function FinanceModule(props: FinanceModuleProps) {
   const [slips, setSlips] = useState<any[]>([]);
   const [slipsLoading, setSlipsLoading] = useState(false);
   const [exportingAllSlips, setExportingAllSlips] = useState(false);
+  const [exportingSlipsExcel, setExportingSlipsExcel] = useState(false);
+  const [exportingSlipsExcelDrive, setExportingSlipsExcelDrive] = useState(false);
   const [runs, setRuns] = useState<any[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [formula, setFormula] = useState<any>(null);
@@ -813,6 +815,57 @@ export default function FinanceModule(props: FinanceModuleProps) {
       setExportingAllSlips(false);
     }
   }, [month, slips.length, showToast]);
+  /** Tải file Excel danh sách TẤT CẢ phiếu lương của kỳ. */
+  const downloadSlipsExcel = useCallback(async () => {
+    if (!slips.length) { showToast('Chưa có phiếu lương kỳ này để xuất.'); return; }
+    setExportingSlipsExcel(true);
+    try {
+      const base = getApiBase();
+      const token = getAuthToken();
+      const resp = await fetch(`${base}/payroll/period-slips/${encodeURIComponent(month)}/xlsx`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!resp.ok) {
+        const j = await resp.json().catch(() => ({}));
+        throw new Error(j?.message || j?.error || `HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `PHIEU_LUONG_TAT_CA_T${month.slice(5, 7)}.${month.slice(0, 4)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`Đã xuất Excel ${slips.length} phiếu lương.`);
+    } catch (e: any) {
+      showToast('Xuất Excel phiếu lương lỗi: ' + (e?.message || ''));
+    } finally {
+      setExportingSlipsExcel(false);
+    }
+  }, [month, slips.length, showToast]);
+  /** Xuất Excel TẤT CẢ phiếu lương và đồng bộ vào folder Drive chỉ định. */
+  const exportSlipsExcelDrive = useCallback(async () => {
+    if (!driveConfigured) { showToast('Google Drive chưa cấu hình trên server.'); return; }
+    if (!slips.length) { showToast('Chưa có phiếu lương kỳ này để xuất.'); return; }
+    if (!window.confirm(`Xuất Excel TẤT CẢ ${slips.length} phiếu lương ${periodLabel(month)} và đồng bộ vào Google Drive?`)) return;
+    setExportingSlipsExcelDrive(true);
+    try {
+      const r: any = await post(`/payroll/period-slips/${encodeURIComponent(month)}/excel-drive`, {});
+      if (r?.ok) {
+        showToast(`Đã xuất Excel ${r?.count || slips.length} phiếu lương và đồng bộ Drive.`);
+        if (r?.link) window.open(r.link, '_blank');
+        await loadDriveStatus();
+      } else {
+        showToast('Đồng bộ Drive lỗi: ' + (r?.error || 'không rõ'));
+      }
+    } catch (e: any) {
+      showToast('Đồng bộ Drive lỗi: ' + (e?.message || ''));
+    } finally {
+      setExportingSlipsExcelDrive(false);
+    }
+  }, [post, driveConfigured, slips.length, month, showToast, loadDriveStatus]);
   const saveFormula = useCallback(async () => {
     const rateTV = Math.floor(Number(formula?.rateTV));
     const rateCT = Math.floor(Number(formula?.rateCT));
@@ -1446,7 +1499,7 @@ export default function FinanceModule(props: FinanceModuleProps) {
           {activeTab === 'fin-calculate' && <CalculateTab month={month} formula={formula} setFormula={setFormula} inputs={monthInputs} inputsLoading={inputsLoading} allEmployees={allEmployees} finSheet={finSheet} finSheetLoading={finSheetLoading} salaryConfigs={salaryConfigs} saveFormula={saveFormula} upsertInput={upsertInput} saveAllInputs={saveAllInputs} loadFormula={loadFormula} loadInputs={loadInputs} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} runs={runs} workflow={workflow} inputsSaving={inputsSaving} pendingCount={pendingCount} inputsSavedAt={inputsSavedAt} cols={colsVisible('fin-calculate')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-calculate']} />}
           {activeTab === 'fin-payroll-sheet' && <PayrollSheetTab month={month} slips={slips} allEmployees={allEmployees} formatVND={formatVND} stageBadge={stageBadge} cols={colsVisible('fin-payroll-sheet')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-sheet']} />}
           {activeTab === 'fin-payroll-periods' && <PayrollPeriodsTab month={month} runs={runs} runsLoading={runsLoading} loadRuns={loadRuns} slips={slips} allEmployees={allEmployees} formatVND={formatVND} runCalculate={runCalculate} runCalculateBoth={runCalculateBoth} calcBusy={calcBusy} payRunAction={payRunAction} onNavigateTab={goTab} inputs={monthInputs} loadInputs={loadInputs} loadSlips={loadSlips} showToast={showToast} financeEditable={isFinance} workflow={workflow} currentUser={currentUser} cols={payrollPeriodsCols} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payroll-periods']} />}
-          {activeTab === 'fin-payslips' && <PayslipsTab month={month} slips={slips} slipsLoading={slipsLoading} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} stageBadge={stageBadge} slipQrUrl={slipQrUrl} fastSignLap={fastSignLap} fastSignLapAll={fastSignLapAll} fastSignLapBranch={fastSignLapBranch} publishBranch={publishBranch} publishSlip={publishSlip} returnSlip={returnSlip} returnSlipAll={returnSlipAll} returnSlipBranch={returnSlipBranch} markPaidSlip={markPaidSlip} syncSlipDrive={syncSlipDrive} downloadSlipPdf={downloadSlipPdf} previewSlipPdf={previewSlipPdf} exportAllSlipPdfs={exportAllSlipPdfs} exportingAllSlips={exportingAllSlips} cols={colsVisible('fin-payslips')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payslips']} />}
+          {activeTab === 'fin-payslips' && <PayslipsTab month={month} slips={slips} slipsLoading={slipsLoading} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} stageBadge={stageBadge} slipQrUrl={slipQrUrl} fastSignLap={fastSignLap} fastSignLapAll={fastSignLapAll} fastSignLapBranch={fastSignLapBranch} publishBranch={publishBranch} publishSlip={publishSlip} returnSlip={returnSlip} returnSlipAll={returnSlipAll} returnSlipBranch={returnSlipBranch} markPaidSlip={markPaidSlip} syncSlipDrive={syncSlipDrive} downloadSlipPdf={downloadSlipPdf} previewSlipPdf={previewSlipPdf} exportAllSlipPdfs={exportAllSlipPdfs} exportingAllSlips={exportingAllSlips} downloadSlipsExcel={downloadSlipsExcel} exportSlipsExcelDrive={exportSlipsExcelDrive} exportingSlipsExcel={exportingSlipsExcel} exportingSlipsExcelDrive={exportingSlipsExcelDrive} driveConfigured={driveConfigured} cols={colsVisible('fin-payslips')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payslips']} />}
           {activeTab === 'fin-payment' && <PaymentTab month={month} slips={slips} runs={runs} allEmployees={allEmployees} formatVND={formatVND} loadSlips={loadSlips} slipQrUrl={slipQrUrl} markPaidSlip={markPaidSlip} downloadSlipPdf={downloadSlipPdf} exportPaymentFile={exportPaymentFile} readOnly={contentReadOnly} cols={colsVisible('fin-payment')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-payment']} />}
           {activeTab === 'fin-signatures' && <SignatureTemplatesTab currentUser={currentUser} showToast={showToast} />}
           {activeTab === 'fin-rate-adjust' && <RateAdjustTab month={month} currentUser={currentUser} showToast={showToast} cols={colsVisible('fin-rate-adjust')} onToggleCol={toggleCol} onShowAllCols={showAllCols} colVis={colVis} colVisSaving={colVisSaving} colDefs={FIN_COL_DEFS['fin-rate-adjust']} />}
@@ -3034,7 +3087,7 @@ const STAGE_FILTERS = [
   { key: 'PAID', label: 'Đã chuyển khoản' },
 ];
 
-function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, loadSlips, stageBadge, slipQrUrl, fastSignLap, fastSignLapAll, fastSignLapBranch, publishBranch, publishSlip, returnSlip, returnSlipAll, returnSlipBranch, markPaidSlip, syncSlipDrive, downloadSlipPdf, previewSlipPdf, exportAllSlipPdfs, exportingAllSlips, cols, onToggleCol, onShowAllCols, colVis, colVisSaving, colDefs }: any) {
+function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, loadSlips, stageBadge, slipQrUrl, fastSignLap, fastSignLapAll, fastSignLapBranch, publishBranch, publishSlip, returnSlip, returnSlipAll, returnSlipBranch, markPaidSlip, syncSlipDrive, downloadSlipPdf, previewSlipPdf, exportAllSlipPdfs, exportingAllSlips, downloadSlipsExcel, exportSlipsExcelDrive, exportingSlipsExcel, exportingSlipsExcelDrive, driveConfigured, cols, onToggleCol, onShowAllCols, colVis, colVisSaving, colDefs }: any) {
   const [stageFilter, setStageFilter] = useState('ALL');
   const [q, setQ] = useState('');
   const show = cols?.show || (() => true);
@@ -3066,6 +3119,32 @@ function PayslipsTab({ month, slips, slipsLoading, allEmployees, formatVND, load
         >
           {exportingAllSlips ? <Loader2 size={13} className="fin-spin" /> : <FileDown size={13} />}
           {exportingAllSlips ? 'Đang xuất…' : `Xuất tất cả (${slips.length})`}
+        </button>
+        <button
+          type="button"
+          className="fin-btn fin-btn-ghost fin-btn-sm"
+          onClick={() => downloadSlipsExcel?.()}
+          disabled={exportingSlipsExcel || slips.length === 0}
+          title={slips.length === 0
+            ? 'Chưa có phiếu lương kỳ này để xuất.'
+            : `Tải file Excel danh sách ${slips.length} phiếu lương của kỳ ${month} (nhóm theo chi nhánh, đủ cột tiền & chữ ký).`}
+        >
+          {exportingSlipsExcel ? <Loader2 size={13} className="fin-spin" /> : <FileSpreadsheet size={13} />}
+          {exportingSlipsExcel ? 'Đang xuất…' : 'Xuất Excel'}
+        </button>
+        <button
+          type="button"
+          className="fin-btn fin-btn-primary fin-btn-sm"
+          onClick={() => exportSlipsExcelDrive?.()}
+          disabled={exportingSlipsExcelDrive || slips.length === 0 || !driveConfigured}
+          title={!driveConfigured
+            ? 'Google Drive chưa được cấu hình trên máy chủ.'
+            : slips.length === 0
+              ? 'Chưa có phiếu lương kỳ này để xuất.'
+              : `Xuất Excel ${slips.length} phiếu lương và đồng bộ vào thư mục Google Drive đã cấu hình.`}
+        >
+          {exportingSlipsExcelDrive ? <Loader2 size={13} className="fin-spin" /> : <Upload size={13} />}
+          {exportingSlipsExcelDrive ? 'Đang đồng bộ…' : 'Excel → Drive'}
         </button>
         <button type="button" className="fin-btn fin-btn-primary fin-btn-sm" onClick={() => fastSignLapAll?.()} title="Ký lập bằng chữ ký mẫu cho mọi phiếu DRAFT chưa có chữ ký Kế toán. Giám đốc sẽ thấy phiếu ngay sau khi Kế toán ký.">
           <PenTool size={13} /> Ký lập hàng loạt (KT)

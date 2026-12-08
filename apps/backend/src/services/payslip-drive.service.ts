@@ -30,7 +30,7 @@ import {
   normalizePayrollBatch,
   type PayrollBatchId,
 } from '@ubm/shared';
-import { getPayslip04DriveRootId, getPayslipDriveRootId, getPaymentExportDriveRootId } from '../config/drive-folders.js';
+import { getPayslip04DriveRootId, getPayslipDriveRootId, getPaymentExportDriveRootId, getPayslipExcelDriveFolderId } from '../config/drive-folders.js';
 import { getDriveStorage } from './drive-storage.service.js';
 import { buildPayslipPdf } from './payslip-pdf.service.js';
 import {
@@ -42,6 +42,7 @@ import {
   buildPaymentExportXlsx,
   filterPaymentExportSlips,
   buildTinhLuongXlsx,
+  buildPayslipsXlsx,
   payrollExportFileNames,
 } from './payroll-exports.service.js';
 
@@ -492,6 +493,59 @@ export class PayslipDriveService {
       return { ok: true, period, batch: batchKey, rootId, folder: month, files, fileName: filesDef[0].fileName, link: firstLink || firstAnyLink, count, total, unpublishedCount, at };
     } catch (err: any) {
       return { ok: false, period, batch: batchKey, rootId, folder: month, fileName: filesDef[0].fileName, error: String(err?.message || err).slice(0, 400), at };
+    }
+  }
+
+  /** Tạo file Excel "PHIẾU LƯƠNG TẤT CẢ" của kỳ (dùng chung cho tải về & Drive). */
+  async buildAllPayslipsXlsx(period: string): Promise<{ buffer: Buffer; fileName: string; count: number }> {
+    const { slips, empMap } = await this.latestSlipsOfPeriod(period);
+    if (!slips.length) {
+      throw new Error(`Kỳ ${period} chưa có phiếu lương để xuất Excel.`);
+    }
+    const p = parsePeriod(period);
+    const mm = p ? String(p.month).padStart(2, '0') : '??';
+    const yyyy = p ? String(p.year) : '????';
+    const buffer = await buildPayslipsXlsx(period, slips, empMap);
+    return { buffer, fileName: `PHIEU_LUONG_TAT_CA_T${mm}.${yyyy}.xlsx`, count: slips.length };
+  }
+
+  /** Xuất Excel "PHIẾU LƯƠNG TẤT CẢ" và đồng bộ thẳng vào folder Drive chỉ định. */
+  async exportAllPayslipsXlsxToDrive(period: string, actorId?: string) {
+    const at = new Date().toISOString();
+    const folderId = getPayslipExcelDriveFolderId();
+    try {
+      const drive = getDriveStorage();
+      if (!drive.isConfigured()) throw new Error('DRIVE_NOT_CONFIGURED: Google Drive chưa được cấu hình trên máy chủ!');
+      const { buffer, fileName, count } = await this.buildAllPayslipsXlsx(period);
+      const up = await drive.uploadBuffer(
+        fileName,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer,
+        [],
+        folderId,
+        { upsert: true, appProperties: { kind: 'payslip-excel-all', period } },
+      );
+      const result = { ok: true, period, folderId, fileName, fileId: up.fileId, link: up.viewUrl, count, at };
+      try {
+        const settings = (await this.repo.getSystemSettings().catch(() => ({}))) || {};
+        await this.repo.updateSystemSettings({
+          ...settings,
+          [`payslipExcelDrive:${period}`]: result,
+          payslipExcelDriveLast: { period, at, ok: true, fileId: up.fileId, link: up.viewUrl, count },
+        });
+      } catch { /* best-effort */ }
+      return result;
+    } catch (err: any) {
+      const result = { ok: false, period, folderId, fileName: '', fileId: '', link: '', count: 0, error: String(err?.message || err).slice(0, 400), at };
+      try {
+        const settings = (await this.repo.getSystemSettings().catch(() => ({}))) || {};
+        await this.repo.updateSystemSettings({
+          ...settings,
+          [`payslipExcelDrive:${period}`]: result,
+          payslipExcelDriveLast: { period, at, ok: false, error: result.error },
+        });
+      } catch { /* best-effort */ }
+      return result;
     }
   }
 

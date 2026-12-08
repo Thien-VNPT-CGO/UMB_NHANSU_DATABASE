@@ -41,6 +41,16 @@ export function getPaymentExportDriveRootId(): string {
   return String(process.env.GOOGLE_DRIVE_PAYMENT_EXPORT_ROOT_ID || '').trim() || PAYMENT_EXPORT_DRIVE_ROOT;
 }
 
+/**
+ * Thư mục Drive nhận file Excel "PHIẾU LƯƠNG TẤT CẢ" (xuất từ tab Phiếu lương).
+ * ID do chủ dự án cấp: 1V3MOk_KF7SeVL4jFG6YyRldRAwiZBw2x
+ * override bằng env GOOGLE_DRIVE_PAYSLIP_EXCEL_FOLDER_ID.
+ */
+export const PAYSLIP_EXCEL_DRIVE_FOLDER = '1V3MOk_KF7SeVL4jFG6YyRldRAwiZBw2x';
+export function getPayslipExcelDriveFolderId(): string {
+  return String(process.env.GOOGLE_DRIVE_PAYSLIP_EXCEL_FOLDER_ID || '').trim() || PAYSLIP_EXCEL_DRIVE_FOLDER;
+}
+
 export const DRIVE_SUBFOLDERS = {
   /** 00. DATABASE: Chứa 25 file Google Sheets nghiệp vụ */
   DATABASE: '1SFYEOgjsZyC23OWGXMZDFMGemsdcVeSJ',

@@ -8533,6 +8533,38 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     }
   });
 
+  // Tải Excel "PHIẾU LƯƠNG TẤT CẢ" của kỳ (danh sách đầy đủ, nhóm theo chi nhánh).
+  app.get('/payroll/period-slips/:period/xlsx', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'FINANCE']), async (req, res) => {
+    try {
+      const period = String(req.params.period || '').trim();
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+        return res.status(400).json({ error: 'INVALID_PERIOD', message: 'Kỳ lương phải có dạng YYYY-MM.' });
+      }
+      const { buffer, fileName } = await payslipDriveService.buildAllPayslipsXlsx(period);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(buffer);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Không xuất được Excel phiếu lương' });
+    }
+  });
+
+  // Xuất Excel "PHIẾU LƯƠNG TẤT CẢ" và đồng bộ vào folder Drive chỉ định.
+  app.post('/payroll/period-slips/:period/excel-drive', authMiddleware, requireRole(['ADMIN', 'FINANCE']), async (req: AuthenticatedRequest, res) => {
+    try {
+      const period = String(req.params.period || '').trim();
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+        return res.status(400).json({ error: 'INVALID_PERIOD', message: 'Kỳ lương phải có dạng YYYY-MM.' });
+      }
+      const result = await payslipDriveService.exportAllPayslipsXlsxToDrive(period, req.user!.id);
+      broadcastUpdate('payroll', { action: 'payslip-excel-drive', period, ok: result.ok });
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Không đồng bộ được Excel phiếu lương lên Drive' });
+    }
+  });
+
   // Kế toán khởi tạo phiếu lương cho kỳ nếu chưa có
   app.post('/payroll/period-slips/:period/ensure', authMiddleware, requireRole(['ADMIN', 'FINANCE']), async (req: AuthenticatedRequest, res) => {
     try {

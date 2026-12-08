@@ -699,6 +699,108 @@ export async function buildPaymentExportXlsx(period: string, slips: any[], empMa
 }
 
 /* ============================================================
+   PHIẾU LƯƠNG TẤT CẢ — danh sách đầy đủ để xuất Excel / Drive
+   ============================================================ */
+export async function buildPayslipsXlsx(period: string, slips: any[], empMap: Map<string, any>): Promise<Buffer> {
+  const all = slips || [];
+  const groups = groupByBranch(all, (s: any) => empMap.get(String(s?.employee_id))?.default_branch_id || s?.branch_id);
+  const wb = newWorkbook();
+  const ws = wb.addWorksheet('PHIEU_LUONG', { views: [{ state: 'frozen', ySplit: 5 }] });
+  const lastCol = 'Z';
+  const COLS = [
+    'STT', 'MÃ NV', 'HỌ TÊN', 'CHI NHÁNH', 'KHỐI', 'GIỜ CÔNG', 'SỐ CA',
+    'LƯƠNG CA', 'LCB (THÁNG)', 'PHỤ CẤP', 'OT THÊM', 'BONUS', 'TỔNG CỘNG',
+    'TRỪ KPI/PHẠT', 'ỨNG LƯƠNG', 'TRỪ ĐỒNG PHỤC', 'TỔNG LƯƠNG', 'THỰC LÃNH',
+    'NGÂN HÀNG', 'SỐ TÀI KHOẢN', 'CHỦ TÀI KHOẢN',
+    'KT KÝ', 'GĐ KÝ', 'NV KÝ', 'TRẠNG THÁI', 'KHIẾU NẠI',
+  ];
+  const totalThuc = all.reduce((s, x) => s + (Number(x?.thuc_lanh ?? x?.net_pay) || 0), 0);
+  addTitleBlock(ws, lastCol, [
+    { text: 'CÔNG TY TNHH UNIQUE&NICHE GROUP', size: 10, color: BRAND_DARK },
+    { text: 'PHIẾU LƯƠNG NHÂN VIÊN — TẤT CẢ NHÂN VIÊN', size: 15, color: DARK },
+    { text: `${monthLabel(period).toUpperCase()}  •  ${all.length} phiếu  •  Tổng thực lãnh ${totalThuc.toLocaleString('vi-VN')} đ`, size: 10, color: BRAND },
+  ]);
+  ws.getRow(4).height = 6;
+  const headerRow = ws.getRow(5);
+  headerRow.values = COLS;
+  styleHeaderRow(headerRow);
+  ws.columns = [
+    { key: 'stt', width: 6 }, { key: 'code', width: 12 }, { key: 'name', width: 26 },
+    { key: 'branch', width: 25 }, { key: 'block', width: 13 }, { key: 'hours', width: 11 },
+    { key: 'shifts', width: 9 }, { key: 'lca', width: 15 }, { key: 'lcb', width: 15 },
+    { key: 'allow', width: 14 }, { key: 'ot', width: 12 }, { key: 'bonus', width: 13 },
+    { key: 'tong', width: 16 }, { key: 'kpi', width: 15 }, { key: 'ung', width: 14 },
+    { key: 'dp', width: 14 }, { key: 'tl', width: 17 }, { key: 'thuc', width: 18 },
+    { key: 'bank', width: 18 }, { key: 'acct', width: 22 }, { key: 'holder', width: 28 },
+    { key: 'kt', width: 11 }, { key: 'gd', width: 11 }, { key: 'nv', width: 11 },
+    { key: 'status', width: 22 }, { key: 'complaint', width: 34 },
+  ];
+  const signText = (x: any) => (x ? '✓ Đã ký' : '—');
+  let rowIdx = 6, stt = 0;
+  let grandTong = 0, grandTl = 0, grandThuc = 0, grandGio = 0;
+  for (const g of groups) {
+    branchBandRow(ws, rowIdx, lastCol, branchLabelOf(g.key), g.rows.length);
+    rowIdx += 1;
+    let bTong = 0, bTl = 0, bThuc = 0, bGio = 0;
+    let zebraOn = false;
+    for (const s of g.rows) {
+      stt += 1; zebraOn = !zebraOn;
+      const emp = empMap.get(String(s?.employee_id));
+      const branchId = emp?.default_branch_id || s?.branch_id;
+      const banCa = Number(s?.standard_pay) || 0;
+      const lcb = Number(s?.luong_cb) || 0;
+      const phuCap = Number(s?.allowance) || 0;
+      const ot = Number(s?.ot_extra) || 0;
+      const bonus = Number(s?.bonus) || 0;
+      const tongCong = Number(s?.tong_cong) || (banCa + lcb + phuCap + ot + bonus);
+      const kpi = (Number(s?.tru_kpi) || 0) + (Number(s?.deduction) || 0);
+      const ung = Number(s?.ung_luong) || 0;
+      const dongPhuc = Number(s?.dong_phuc) || 0;
+      const tongLuong = Number(s?.tong_luong) || (tongCong - kpi);
+      const thuc = Number(s?.thuc_lanh ?? s?.net_pay) || 0;
+      const gio = Number(s?.standard_hours) || 0;
+      const soCa = Number(s?.total_shifts) || 0;
+      const slipSt = String(s?.status || '').toUpperCase();
+      const complaint = slipSt === 'COMPLAINED'
+        ? [s?.complaint_reason, s?.complaint_detail].filter(Boolean).join(' — ')
+        : '';
+      bTong += tongCong; bTl += tongLuong; bThuc += thuc; bGio += gio;
+      const row = ws.getRow(rowIdx);
+      row.values = [
+        stt, s?.employee_code, s?.full_name, branchLabelOf(branchId),
+        blockLabelOf(emp?.group, branchId), gio, soCa,
+        banCa, lcb, phuCap, ot, bonus, tongCong,
+        kpi, ung, dongPhuc, tongLuong, thuc,
+        s?.bank_name || '—', s?.bank_account || '—', s?.bank_holder || s?.full_name || '—',
+        signText(s?.sign_lap), signText(s?.sign_giamdoc), signText(s?.sign_nhanvien),
+        SLIP_STATUS_LABEL[slipSt] || String(s?.status || ''), complaint,
+      ];
+      row.eachCell((cell, col) => {
+        const align = (col === 1 || col === 2 || col === 6 || col === 7) ? 'center'
+          : (col >= 8 && col <= 18) ? 'right'
+            : (col >= 22 && col <= 24) ? 'center' : 'left';
+        const fmt = col === 6 ? hoursFmt : col === 7 ? intFmt : (col >= 8 && col <= 18) ? money : undefined;
+        bodyCell(cell, { align: align as any, fmt, bold: col === 18 });
+      });
+      row.getCell(20).font = { size: 9, bold: true, name: 'Consolas', color: { argb: 'FF' + DARK } };
+      zebra(ws, rowIdx, COLS.length, zebraOn);
+      row.height = 17;
+      rowIdx += 1;
+    }
+    subtotalRow(ws, rowIdx, `CỘNG ${branchLabelOf(g.key).toUpperCase()}`,
+      { 6: bGio, 8: bTong, 17: bTl, 18: bThuc },
+      { 6: hoursFmt, 8: money, 17: money, 18: money });
+    grandTong += bTong; grandTl += bTl; grandThuc += bThuc; grandGio += bGio;
+    rowIdx += 1;
+  }
+  grandTotalRow(ws, rowIdx, 'TỔNG TOÀN CÔNG TY',
+    { 6: grandGio, 8: grandTong, 17: grandTl, 18: grandThuc },
+    { 6: hoursFmt, 8: money, 17: money, 18: money });
+  pageSetup(ws, lastCol, `Phiếu lương tất cả ${monthLabel(period)}`);
+  return toBuffer(wb);
+}
+
+/* ============================================================
    06_THANH_TOAN — Đã chuyển khoản (phiếu PAID)
    ============================================================ */
 export async function buildThanhToanXlsx(period: string, slips: any[], empMap: Map<string, any>): Promise<Buffer> {
