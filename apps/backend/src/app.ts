@@ -8458,6 +8458,81 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     }
   });
 
+  // Xuất TẤT CẢ phiếu lương của kỳ thành 1 file ZIP (mỗi NV 1 PDF riêng).
+  // Dùng cho nút "Xuất tất cả" ở tab Phiếu lương — không phụ thuộc bộ lọc màn hình.
+  app.get('/payroll/period-slips/:period/pdf-zip', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'FINANCE']), async (req, res) => {
+    try {
+      const period = String(req.params.period || '').trim();
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+        return res.status(400).json({ error: 'INVALID_PERIOD', message: 'Kỳ lương phải có dạng YYYY-MM.' });
+      }
+      const { slips } = await payrollService.getPeriodSlips(period);
+      if (!slips || slips.length === 0) {
+        return res.status(404).json({ error: 'NO_PAYSLIPS', message: `Kỳ ${period} chưa có phiếu lương để xuất.` });
+      }
+
+      const { buildPayslipPdf, payslipLabelsForEmployee, fetchPayslipQrBuffer } = await import('./services/payslip-pdf.service.js');
+
+      // Tải trước ảnh VietQR song song (giới hạn 6 request) để không phải chờ
+      // tuần tự 8s/phiếu khi mạng chậm; PDF sau đó dựng lần lượt cho nhẹ CPU.
+      const qrBuffers: Array<Buffer | null> = new Array(slips.length).fill(null);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < slips.length) {
+          const i = cursor++;
+          qrBuffers[i] = await fetchPayslipQrBuffer(slips[i], 6000).catch(() => null);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, slips.length) }, () => worker()));
+
+      const entries: Array<{ name: string; data: Buffer }> = [];
+      const usedNames = new Set<string>();
+      const failures: string[] = [];
+      for (let i = 0; i < slips.length; i++) {
+        const slip = slips[i];
+        try {
+          let labels = { branchLabel: '—', blockLabel: '—' };
+          try {
+            const emp = await (adapter as any).getEmployeeById?.(String(slip.employee_id));
+            labels = payslipLabelsForEmployee(emp, slip);
+          } catch { /* thiếu hồ sơ → vẫn xuất được */ }
+          const pdf = await buildPayslipPdf({ slip, ...labels, qrBuffer: qrBuffers[i] });
+          const code = String(slip.employee_code || slip.item_id || `NV${i + 1}`)
+            .replace(/[\\/:*?"<>|\s]+/g, '_');
+          let name = `PHIEU_LUONG_${period.replace('-', '')}_${code}.pdf`;
+          let dup = 2;
+          while (usedNames.has(name)) name = `PHIEU_LUONG_${period.replace('-', '')}_${code}_${dup++}.pdf`;
+          usedNames.add(name);
+          entries.push({ name, data: pdf });
+        } catch (e: any) {
+          // 1 phiếu lỗi không được làm hỏng cả file ZIP của kỳ.
+          failures.push(`${slip?.employee_code || slip?.item_id || `#${i + 1}`}: ${e?.message || e}`);
+        }
+      }
+      if (entries.length === 0) {
+        return res.status(500).json({
+          error: 'PAYSLIP_PDF_FAILED',
+          message: `Không tạo được PDF phiếu lương nào (${failures.slice(0, 3).join('; ')}).`,
+        });
+      }
+      if (failures.length > 0) {
+        entries.push({
+          name: `_LOI_TAO_PDF_${period.replace('-', '')}.txt`,
+          data: Buffer.from(`Các phiếu không tạo được PDF (${failures.length}/${slips.length}):\n${failures.join('\n')}\n`, 'utf8'),
+        });
+      }
+
+      const zip = buildZipStore(entries);
+      const fname = `PHIEU_LUONG_${period.replace('-', '')}_TAT_CA.zip`;
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(zip);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Không xuất được phiếu lương hàng loạt' });
+    }
+  });
+
   // Kế toán khởi tạo phiếu lương cho kỳ nếu chưa có
   app.post('/payroll/period-slips/:period/ensure', authMiddleware, requireRole(['ADMIN', 'FINANCE']), async (req: AuthenticatedRequest, res) => {
     try {
@@ -9070,22 +9145,13 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     try {
       const slip = await (adapter as any).getPayslipById?.(req.params.id);
       if (!slip) return res.status(404).json({ error: 'PAYSLIP_NOT_FOUND' });
-      let branchLabel = '—';
-      let blockLabel = '—';
+      const { buildPayslipPdf, payslipLabelsForEmployee } = await import('./services/payslip-pdf.service.js');
+      let labels = { branchLabel: '—', blockLabel: '—' };
       try {
         const emp = await (adapter as any).getEmployeeById?.(String(slip.employee_id));
-        const bid = String(emp?.default_branch_id || slip.branch_id || '');
-        const BRANCH_LABEL_VI: Record<string, string> = {
-          CN130: 'CN1 — 130 Vạn Kiếp', CN261: 'CN2 — 261 Tô Hiến Thành',
-          CN120: 'CN3 — 120 Hoàng Diệu 2', CN111: 'CN4 — 111 Tôn Đản',
-          XUONG_SX: 'Xưởng Sản Xuất (Củ Chi)', VAN_PHONG: 'Văn Phòng Trụ Sở',
-        };
-        branchLabel = BRANCH_LABEL_VI[bid] || bid || '—';
-        const g = String(emp?.group || '').toUpperCase();
-        blockLabel = g === 'VAN_PHONG' ? 'Văn Phòng' : g === 'XUONG' ? 'Xưởng SX' : (g === 'SALE' || g === 'MKT') ? 'Sales / MKT' : 'Cửa Hàng';
+        labels = payslipLabelsForEmployee(emp, slip);
       } catch { /* thiếu hồ sơ → vẫn in được */ }
-      const { buildPayslipPdf } = await import('./services/payslip-pdf.service.js');
-      const pdf = await buildPayslipPdf({ slip, branchLabel, blockLabel });
+      const pdf = await buildPayslipPdf({ slip, ...labels });
       const fname = `PHIEU_LUONG_${String(slip.period || '').replace('-', '')}_${String(slip.employee_code || slip.item_id)}.pdf`;
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `inline; filename="${fname}"`);

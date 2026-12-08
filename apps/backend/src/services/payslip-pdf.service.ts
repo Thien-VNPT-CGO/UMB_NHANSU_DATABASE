@@ -178,13 +178,40 @@ export interface PayslipPdfInput {
   branchLabel?: string;
   /** Nhãn khối làm việc, VD: "Cửa Hàng", "Văn Phòng". */
   blockLabel?: string;
+  /**
+   * Ảnh QR đã tải sẵn (dùng cho xuất hàng loạt để tránh gọi mạng lặp lại).
+   * `undefined` = tự tải theo STK; `null` = không có QR (vẽ ô trống).
+   */
+  qrBuffer?: Buffer | null;
+}
+
+/** Nhãn chi nhánh/khối hiển thị trên phiếu — dùng chung cho xuất lẻ & xuất hàng loạt. */
+export function payslipLabelsForEmployee(emp: any, slip: any): { branchLabel: string; blockLabel: string } {
+  const BRANCH_LABEL_VI: Record<string, string> = {
+    CN130: 'CN1 — 130 Vạn Kiếp', CN261: 'CN2 — 261 Tô Hiến Thành',
+    CN120: 'CN3 — 120 Hoàng Diệu 2', CN111: 'CN4 — 111 Tôn Đản',
+    XUONG_SX: 'Xưởng Sản Xuất (Củ Chi)', VAN_PHONG: 'Văn Phòng Trụ Sở',
+  };
+  const bid = String(emp?.default_branch_id || slip?.branch_id || '');
+  const g = String(emp?.group || '').toUpperCase();
+  return {
+    branchLabel: BRANCH_LABEL_VI[bid] || bid || '—',
+    blockLabel: g === 'VAN_PHONG' ? 'Văn Phòng' : g === 'XUONG' ? 'Xưởng SX' : (g === 'SALE' || g === 'MKT') ? 'Sales / MKT' : 'Cửa Hàng',
+  };
+}
+
+/** Tải ảnh VietQR của 1 phiếu (null nếu không có STK hoặc tải lỗi). */
+export async function fetchPayslipQrBuffer(slip: any, timeoutMs = 8000): Promise<Buffer | null> {
+  const url = slipTransferQrUrl(slip);
+  return url ? fetchImage(url, timeoutMs) : null;
 }
 
 // ---------------------------------------------------------------- builder
 export async function buildPayslipPdf(input: PayslipPdfInput): Promise<Buffer> {
   const slip = input.slip || {};
-  const qrUrl = slipTransferQrUrl(slip);
-  const qrBuffer = qrUrl ? await fetchImage(qrUrl) : null;
+  const qrBuffer = input.qrBuffer !== undefined
+    ? input.qrBuffer
+    : await fetchPayslipQrBuffer(slip);
 
   const doc = new PDFDocument({
     size: 'A4',
