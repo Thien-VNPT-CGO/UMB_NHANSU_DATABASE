@@ -78,6 +78,9 @@ test('chỉ nhắc tối đa 3 lần, mỗi lần cách nhau 15 phút', async ()
   assert.equal(sent.length, 3);
   assert.equal(candidate.interview_reminder_count, 3);
   assert.equal(candidate.interview_reminder_key, '2026-11-12|10:00');
+  // Tin nhắc kèm link RSVP -> cũng ghi nhận đã gửi thư mời để HR thấy đúng.
+  assert.equal(candidate.zalo_invite_status, 'SENT');
+  assert.ok(candidate.zalo_invite_at, 'phải có mốc gửi thư mời');
 });
 
 test('ứng viên xác nhận sau lần nhắc đầu -> không nhắc tiếp', async () => {

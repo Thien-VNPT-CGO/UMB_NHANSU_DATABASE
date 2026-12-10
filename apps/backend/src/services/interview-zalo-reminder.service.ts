@@ -136,6 +136,12 @@ export async function interviewZaloReminderTick(
         interview_reminder_key: key,
         interview_reminder_count: sentCount + 1,
         interview_reminder_at: new Date(nowMs).toISOString(),
+        // Tin nhắc có kèm link RSVP nên cũng là "đã gửi thư mời". Ghi lại trạng
+        // thái để HR thấy đúng trên tab "Chờ xác nhận" (trước đây tick nhắc gửi
+        // thành công nhưng zalo_invite_at vẫn trống, khiến bộ lọc T-30 cũ bỏ sót).
+        zalo_invite_status: 'SENT',
+        zalo_invite_at: (c as any)?.zalo_invite_at || new Date(nowMs).toISOString(),
+        zalo_invite_error: undefined,
       } as any);
       out.sent.push({
         submissionId: String(c.submission_id),

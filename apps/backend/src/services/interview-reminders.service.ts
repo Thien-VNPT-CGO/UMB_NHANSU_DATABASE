@@ -98,14 +98,13 @@ export async function interviewReminderTick(
  * Chỉ xử lý khi:
  *  - Hồ sơ còn INVITED_INTERVIEW (CONFIRMED thì tuyệt đối không đụng tới).
  *  - Đã qua mốc T-30 phút của lịch hiện tại.
- *  - ĐÃ CÓ lần gửi thư mời/link xác nhận TRƯỚC mốc T-30 (zalo_invite_at). Không
- *    bắt buộc lần gửi đó thành công: gửi lỗi (FAILED/NO_ZALO/NOT_FRIEND) vẫn
- *    tính là "đã mời" — tới T-30 mà ứng viên chưa xác nhận thì phải giải phóng
- *    slot và đưa hồ sơ về "Chờ xếp lịch" để HR liên hệ/xếp lại, thay vì giữ
- *    slot chết tới lúc tick no-show đánh Vắng PV.
- *  - Chỉ bỏ qua khi lịch được tạo/gửi QUÁ SÁT GIỜ (sau mốc T-30) hoặc chưa hề
- *    gửi thư mời (HR chưa dùng luồng link xác nhận) — tránh hủy oan lịch vừa
- *    đặt hoặc lịch HR đã chốt miệng với ứng viên.
+ *
+ * KHÔNG phụ thuộc trạng thái/thời điểm gửi thư mời Zalo. Trước đây chỉ hủy khi
+ * `zalo_invite_at` có giá trị trước T-30, nên các lịch được nhắc bằng tick Zalo
+ * (tick này gửi link RSVP nhưng không ghi `zalo_invite_at`) hoặc lịch HR xếp
+ * không qua nút "Gửi thư mời" đã bị bỏ sót: quá T-30 vẫn nằm ở "Chờ xác nhận
+ * tham gia" rồi bị tick no-show đánh "Vắng PV" lúc quá giờ 30 phút. Quy tắc
+ * nghiệp vụ là: tới T-30 mà chưa CONFIRMED thì bỏ lịch, đưa về "Chờ xếp lịch".
  */
 export const INTERVIEW_CONFIRM_CUTOFF_MINUTES = 30;
 
@@ -135,12 +134,9 @@ export async function interviewConfirmTimeoutTick(
     if (startMs === null) continue;
     const cutoffMs = startMs - INTERVIEW_CONFIRM_CUTOFF_MINUTES * 60_000;
     if (nowMs < cutoffMs) continue;
-    // Đã có lần gửi thư mời/link xác nhận TRƯỚC mốc hủy. Không bắt buộc trạng
-    // thái SENT: gửi lỗi (NO_ZALO/NOT_FRIEND/FAILED) vẫn phải hủy đúng T-30 để
-    // giải phóng slot và đưa hồ sơ về "Chờ xếp lịch". Lịch chưa hề gửi thư mời
-    // (HR chốt miệng) hoặc gửi sau T-30 thì bỏ qua, tránh hủy oan.
-    const inviteAtMs = Date.parse(String(c.zalo_invite_at || ''));
-    if (!Number.isFinite(inviteAtMs) || inviteAtMs > cutoffMs) continue;
+    // Tới T-30 mà vẫn INVITED là chưa xác nhận -> hủy, bất kể đã gửi thư mời
+    // hay chưa, gửi thành công hay lỗi (trước đây lọc theo zalo_invite_at nên
+    // bỏ sót lịch chỉ được nhắc qua tick Zalo). Hồ sơ về "Chờ xếp lịch" (NEW).
     const timeSlot = String(c.interview_time_slot || '').slice(0, 5);
     try {
       const updated = await cancelUnconfirmed(String(c.submission_id), { date, timeSlot });
