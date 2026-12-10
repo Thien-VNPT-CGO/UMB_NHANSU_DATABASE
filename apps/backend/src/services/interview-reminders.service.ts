@@ -147,7 +147,14 @@ export async function interviewConfirmTimeoutTick(
         date,
         timeSlot,
       });
-    } catch { /* lỗi tạm thời: giữ lịch, tick sau thử lại */ }
+    } catch (err: any) {
+      // Không nuốt lỗi hoàn toàn: nếu ghi Sheet/hồ sơ lỗi, HR cần thấy dấu vết
+      // trong log thay vì lịch "kẹt" ở Chờ xác nhận mà không rõ nguyên nhân.
+      console.warn(
+        `[interview-confirm-timeout] Không bỏ được lịch ${String(c.submission_id || '')} `
+        + `${timeSlot} ${date}: ${err?.message || err}`
+      );
+    }
   }
   if (expired.length > 0) {
     try {
