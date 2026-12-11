@@ -67,19 +67,12 @@ export PATH="$(pwd)/node_modules/.bin:$PATH"
 echo "==> Build @ubm/shared (1 lan)..."
 npm run build:shared
 
-# Build backend SONG SONG voi 3 web. `tsc` backend ~100 giay tren VPS 2 vCPU;
-# chay cung luc voi Vite se giau duoc gan 1 phut. Neu script loi, trap kill
-# process con de khong bo lai build treo.
-BACKEND_BUILD_PID=""
-cleanup_bg() {
-  if [ -n "${BACKEND_BUILD_PID:-}" ]; then
-    kill "$BACKEND_BUILD_PID" 2>/dev/null || true
-  fi
-}
-trap cleanup_bg EXIT
-echo "==> Build backend (song song)..."
-npm run build:backend &
-BACKEND_BUILD_PID=$!
+# Build TUAN TU (backend truoc, roi tung web). VPS 3.8GB RAM: build backend
+# song song voi 3 Vite de bi kernel kill (exit 137 / OOM). Gioi han heap V8
+# de tsc/Vite GC som, tranh an het RAM + swap cua backend/postgres dang chay.
+BUILD_NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=1536"
+echo "==> Build backend (tuan tu)..."
+NODE_OPTIONS="$BUILD_NODE_OPTIONS" npm run build:backend
 
 # Sinh app-version 1 lan, roi build voi --ignore-scripts de KHONG chay lai
 # prebuild cua admin/employee — prebuild cu build lai shared 2 lan nua, rat
@@ -87,12 +80,13 @@ BACKEND_BUILD_PID=$!
 node apps/admin-web/scripts/gen-version.cjs
 node apps/employee-web/scripts/gen-version.cjs
 
-VITE_API_URL="${API_BASE}" npm run build --workspace=@ubm/admin-web --ignore-scripts
-VITE_API_URL="${API_BASE}" npm run build --workspace=@ubm/employee-web --ignore-scripts
-VITE_VIOLATION_API_URL="${API_BASE}" npm run build --workspace=@ubm/violation-web --ignore-scripts
+echo "==> Build admin-web..."
+NODE_OPTIONS="$BUILD_NODE_OPTIONS" VITE_API_URL="${API_BASE}" npm run build --workspace=@ubm/admin-web --ignore-scripts
+echo "==> Build employee-web..."
+NODE_OPTIONS="$BUILD_NODE_OPTIONS" VITE_API_URL="${API_BASE}" npm run build --workspace=@ubm/employee-web --ignore-scripts
+echo "==> Build violation-web..."
+NODE_OPTIONS="$BUILD_NODE_OPTIONS" VITE_VIOLATION_API_URL="${API_BASE}" npm run build --workspace=@ubm/violation-web --ignore-scripts
 
-wait "$BACKEND_BUILD_PID"
-BACKEND_BUILD_PID=""
 
 echo "==> 3. Publish static cho Nginx"
 sudo mkdir -p /opt/ubm/admin-web /opt/ubm/employee-web /opt/ubm/violation-web
