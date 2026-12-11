@@ -70,7 +70,7 @@ npm run build:shared
 # Build TUAN TU (backend truoc, roi tung web). VPS 3.8GB RAM: build backend
 # song song voi 3 Vite de bi kernel kill (exit 137 / OOM). Gioi han heap V8
 # de tsc/Vite GC som, tranh an het RAM + swap cua backend/postgres dang chay.
-BUILD_NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=1536"
+BUILD_NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=3072"
 echo "==> Build backend (tuan tu)..."
 NODE_OPTIONS="$BUILD_NODE_OPTIONS" npm run build:backend
 
