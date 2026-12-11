@@ -85,6 +85,7 @@ services:
       DATA_STORE: ${DATA_STORE:-postgres}
       ATTENDANCE_PHOTO_DIR: /app/data/attendance-photos
       CONTRACT_FILE_DIR: /app/data/contracts
+      ANNOUNCEMENT_AUDIO_DIR: /app/data/announcement-audio
     volumes:
       # Snapshot/journal + ảnh đệm chờ upload Google Drive.
       # Trên VPS phải tạo trước và cấp quyền cho user trong container (uid 1000):

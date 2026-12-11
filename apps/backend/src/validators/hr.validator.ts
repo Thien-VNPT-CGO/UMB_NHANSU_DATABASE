@@ -643,6 +643,17 @@ export const announcementBody = z.object({
   recipientIds: z.array(z.string().trim().max(64)).max(200).default(['ALL']),
   severity: z.string().trim().max(32).default('SYSTEM'),
   targetPath: optString(256),
-});
+  // Giọng đọc SaydiVoice: bật/tắt tạo MP3 khi gửi + mã giọng + nội dung đọc riêng.
+  generateVoice: z.boolean().optional(),
+  voiceId: optString(64),
+  voiceText: optString(4096),
+}).passthrough();
+
+// Nghe thử giọng đọc trước khi gửi thông báo (không lưu file, không tạo notification).
+export const announcementVoicePreviewBody = z.object({
+  text: z.string().trim().min(1).max(4096),
+  voiceId: optString(64),
+  speed: z.coerce.number().min(0.25).max(4).optional(),
+}).passthrough();
 
 export { idParams };

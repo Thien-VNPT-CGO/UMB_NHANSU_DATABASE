@@ -1013,6 +1013,19 @@ export function App() {
     severity: 'SYSTEM',
     recipientIds: 'ALL',
   });
+  // SaydiVoice: chọn giọng + nghe thử + tự tạo MP3 khi gửi thông báo phát thanh.
+  const [saydiVoiceConfig, setSaydiVoiceConfig] = useState<{
+    enabled: boolean;
+    defaultVoiceId: string;
+    voices: any[];
+    message?: string;
+  }>({ enabled: false, defaultVoiceId: 'vi-adam', voices: [] });
+  const [broadcastVoiceEnabled, setBroadcastVoiceEnabled] = useState(true);
+  const [broadcastVoiceId, setBroadcastVoiceId] = useState('vi-adam');
+  const [broadcastVoiceText, setBroadcastVoiceText] = useState('');
+  const [saydiVoiceLoading, setSaydiVoiceLoading] = useState(false);
+  const [voicePreviewBusy, setVoicePreviewBusy] = useState(false);
+  const voicePreviewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Sub-tabs for Module 3: PIN & Tài Khoản Nhân Viên (Mặc định 'ALL' để luôn hiển thị đầy đủ nhân sự hệ thống)
   const [activationSubTab, setActivationSubTab] = useState<'ALL' | 'PROBATION' | 'OFFICIAL' | 'VAN_PHONG' | 'XUONG' | 'SALE'>('ALL');
@@ -2743,21 +2756,162 @@ export function App() {
     }
   };
 
+  const loadSaydiVoices = async () => {
+    setSaydiVoiceLoading(true);
+    try {
+      const cfg: any = await apiRequest('/announcements/voices');
+      const enabled = !!cfg?.enabled;
+      const defaultVoiceId = String(cfg?.defaultVoiceId || 'vi-adam');
+      setSaydiVoiceConfig({
+        enabled,
+        defaultVoiceId,
+        voices: Array.isArray(cfg?.voices) ? cfg.voices : [],
+        message: cfg?.message,
+      });
+      setBroadcastVoiceEnabled(enabled);
+      setBroadcastVoiceId((prev) => prev || defaultVoiceId);
+    } catch (err: any) {
+      setSaydiVoiceConfig({
+        enabled: false,
+        defaultVoiceId: 'vi-adam',
+        voices: [],
+        message: err?.message || 'Không tải được danh sách giọng đọc SaydiVoice.',
+      });
+      setBroadcastVoiceEnabled(false);
+    } finally {
+      setSaydiVoiceLoading(false);
+    }
+  };
+
+  const openBroadcastModal = () => {
+    setShowBroadcastModal(true);
+    void loadSaydiVoices();
+  };
+
+  const handlePreviewAnnouncementVoice = async () => {
+    const text = String(
+      broadcastVoiceText
+      || [broadcastForm.title, broadcastForm.summary].filter((s) => String(s || '').trim()).join('. '),
+    ).trim();
+    if (!text) {
+      setErrorMsg('Vui lòng nhập tiêu đề hoặc nội dung thông báo trước khi nghe thử.');
+      setTimeout(() => setErrorMsg(null), 4000);
+      return;
+    }
+    setVoicePreviewBusy(true);
+    try {
+      const res = await fetch(`${getApiBase()}/announcements/preview`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getAuthToken()}`,
+        },
+        body: JSON.stringify({ text, voiceId: broadcastVoiceId || saydiVoiceConfig.defaultVoiceId }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as any)?.message || `SaydiVoice trả lỗi HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      try { voicePreviewAudioRef.current?.pause(); } catch { /* bỏ qua */ }
+      const audio = new Audio(url);
+      voicePreviewAudioRef.current = audio;
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Không nghe thử được giọng đọc SaydiVoice.');
+      setTimeout(() => setErrorMsg(null), 6000);
+    } finally {
+      setVoicePreviewBusy(false);
+    }
+  };
+
+  // Nghe lại giọng đọc của thông báo đã phát thanh (trong Trung tâm thông báo).
+  const [notifAudioBusy, setNotifAudioBusy] = useState<string | null>(null);
+  const [notifAudioPlaying, setNotifAudioPlaying] = useState<string | null>(null);
+  const notifAudioRef = useRef<HTMLAudioElement | null>(null);
+  const notifAudioUrlRef = useRef<string | null>(null);
+
+  const toggleAnnouncementAudio = async (notif: any) => {
+    const id = String(notif?.notification_id || notif?.id || '');
+    if (!id) return;
+    const player = notifAudioRef.current;
+    if (player && notifAudioPlaying === id) {
+      try { player.pause(); } catch { /* bỏ qua */ }
+      if (notifAudioUrlRef.current) URL.revokeObjectURL(notifAudioUrlRef.current);
+      notifAudioRef.current = null;
+      notifAudioUrlRef.current = null;
+      setNotifAudioPlaying(null);
+      return;
+    }
+    try { player?.pause(); } catch { /* bỏ qua */ }
+    if (notifAudioUrlRef.current) URL.revokeObjectURL(notifAudioUrlRef.current);
+    notifAudioRef.current = null;
+    notifAudioUrlRef.current = null;
+    setNotifAudioPlaying(null);
+    setNotifAudioBusy(id);
+    try {
+      const res = await fetch(`${getApiBase()}${notif?.audio_url || `/announcements/${encodeURIComponent(id)}/audio`}`, {
+        headers: { Authorization: `Bearer ${getAuthToken()}` },
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as any)?.message || `Không tải được giọng đọc (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      notifAudioRef.current = audio;
+      notifAudioUrlRef.current = url;
+      setNotifAudioPlaying(id);
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        if (notifAudioRef.current === audio) {
+          notifAudioRef.current = null;
+          notifAudioUrlRef.current = null;
+          setNotifAudioPlaying(null);
+        }
+      };
+      await audio.play();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Không phát được giọng đọc thông báo.');
+      setTimeout(() => setErrorMsg(null), 5000);
+    } finally {
+      setNotifAudioBusy(null);
+    }
+  };
+
   const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiRequest('/announcements', {
+      const body: any = {
+        title: broadcastForm.title,
+        summary: broadcastForm.summary,
+        severity: broadcastForm.severity,
+        recipientIds: broadcastForm.recipientIds === 'ALL' ? ['ALL'] : [broadcastForm.recipientIds],
+      };
+      if (saydiVoiceConfig.enabled) {
+        body.generateVoice = broadcastVoiceEnabled;
+        body.voiceId = broadcastVoiceId || saydiVoiceConfig.defaultVoiceId;
+        if (broadcastVoiceText.trim()) body.voiceText = broadcastVoiceText.trim();
+      }
+
+      const result: any = await apiRequest('/announcements', {
         method: 'POST',
-        body: JSON.stringify({
-          title: broadcastForm.title,
-          summary: broadcastForm.summary,
-          severity: broadcastForm.severity,
-          recipientIds: broadcastForm.recipientIds === 'ALL' ? ['ALL'] : [broadcastForm.recipientIds],
-        }),
+        body: JSON.stringify(body),
       });
       setShowBroadcastModal(false);
-      setSuccessMsg('Đã gửi thông báo phát thanh thành công!');
-      setTimeout(() => setSuccessMsg(null), 3000);
+      setBroadcastVoiceText('');
+      const voice = result?.voice;
+      if (voice?.generated) {
+        setSuccessMsg('Đã gửi thông báo phát thanh kèm giọng đọc SaydiVoice thành công!');
+      } else if (voice?.error) {
+        setSuccessMsg(`Đã gửi thông báo, nhưng chưa tạo được giọng đọc: ${voice.error}`);
+      } else {
+        setSuccessMsg('Đã gửi thông báo phát thanh thành công!');
+      }
+      setTimeout(() => setSuccessMsg(null), 5000);
       await loadAllData();
     } catch (err: any) {
       setErrorMsg(err.message);
@@ -3668,6 +3822,16 @@ export function App() {
                                   <span style={{ color: 'var(--brand)', fontWeight: 700 }}>Xem chi tiết &rarr;</span>
                                 )}
                               </div>
+                                {notif.has_audio && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); void toggleAnnouncementAudio(notif); }}
+                                    disabled={notifAudioBusy === String(notif.notification_id || notif.id)}
+                                    style={{ marginTop: '6px', padding: '3px 10px', borderRadius: '999px', border: '1px solid var(--brand)', backgroundColor: notifAudioPlaying === String(notif.notification_id || notif.id) ? 'var(--brand)' : 'transparent', color: notifAudioPlaying === String(notif.notification_id || notif.id) ? '#FFF' : 'var(--brand)', fontSize: '10px', fontWeight: 700, cursor: 'pointer' }}
+                                  >
+                                    {notifAudioBusy === String(notif.notification_id || notif.id) ? 'Đang tải...' : notifAudioPlaying === String(notif.notification_id || notif.id) ? '■ Dừng' : '▶ Nghe giọng đọc'}
+                                  </button>
+                                )}
                             </div>
                           </div>
                         );
@@ -5346,7 +5510,7 @@ export function App() {
                   <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Phân loại thông báo hệ thống, cảnh báo định biên, thông điệp bảo trì và phát thanh</p>
                 </div>
                 <button
-                  onClick={() => setShowBroadcastModal(true)}
+                  onClick={openBroadcastModal}
                   style={{
                     padding: '8px 16px',
                     borderRadius: 'var(--radius-sm)',
@@ -5399,6 +5563,18 @@ export function App() {
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
                         Gửi tới: {notif.recipient_id} • Thời gian: {new Date(notif.created_at).toLocaleString('vi-VN')}
                       </div>
+                      {notif.has_audio && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); void toggleAnnouncementAudio(notif); }}
+                          disabled={notifAudioBusy === String(notif.notification_id || notif.id)}
+                          style={{ marginTop: '8px', padding: '5px 12px', borderRadius: '999px', border: '1px solid var(--brand)', backgroundColor: notifAudioPlaying === String(notif.notification_id || notif.id) ? 'var(--brand)' : 'transparent', color: notifAudioPlaying === String(notif.notification_id || notif.id) ? '#FFF' : 'var(--brand)', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          {notifAudioBusy === String(notif.notification_id || notif.id)
+                            ? 'Đang tải...'
+                            : notifAudioPlaying === String(notif.notification_id || notif.id) ? '■ Dừng phát' : '▶ Nghe giọng đọc'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -6274,7 +6450,7 @@ export function App() {
               setTimeout(() => setSuccessMsg(null), 3000);
             }}
             openNewEmpModal={() => setShowNewEmpModal(true)}
-            openBroadcastModal={() => setShowBroadcastModal(true)}
+            openBroadcastModal={openBroadcastModal}
             onSyncSheets={handleForcePull}
             onPushSheets={handleForceSync}
             onRefreshData={() => loadAllData(currentUser)}
@@ -6426,6 +6602,72 @@ export function App() {
                   onChange={(e) => setBroadcastForm({ ...broadcastForm, summary: e.target.value })}
                   style={{ width: '100%', padding: '8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}
                 />
+              </div>
+
+              {/* SaydiVoice: tự tạo giọng đọc MP3 kèm thông báo để nhân viên nghe lại trong Hộp thư. */}
+              <div style={{ border: '1px dashed var(--border)', borderRadius: 'var(--radius-sm)', padding: '10px 12px', backgroundColor: '#FCFBF9' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 700, cursor: saydiVoiceConfig.enabled ? 'pointer' : 'not-allowed' }}>
+                    <input
+                      type="checkbox"
+                      checked={saydiVoiceConfig.enabled && broadcastVoiceEnabled}
+                      disabled={!saydiVoiceConfig.enabled || saydiVoiceLoading}
+                      onChange={(e) => setBroadcastVoiceEnabled(e.target.checked)}
+                    />
+                    Kèm giọng đọc SaydiVoice (MP3)
+                  </label>
+                  {!saydiVoiceConfig.enabled && (
+                    <span style={{ fontSize: '11px', color: '#B45309', fontWeight: 700 }}>
+                      {saydiVoiceLoading ? 'Đang kiểm tra cấu hình...' : 'Chưa cấu hình SAYDI_API_KEY'}
+                    </span>
+                  )}
+                </div>
+
+                {saydiVoiceConfig.enabled && (
+                  <>
+                    {saydiVoiceConfig.message && (
+                      <div style={{ fontSize: '11px', color: '#B45309', marginTop: '6px' }}>{saydiVoiceConfig.message}</div>
+                    )}
+                    <div style={{ display: 'flex', gap: '8px', marginTop: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <select
+                        value={broadcastVoiceId}
+                        onChange={(e) => setBroadcastVoiceId(e.target.value)}
+                        disabled={!broadcastVoiceEnabled || saydiVoiceLoading}
+                        style={{ flex: '1 1 160px', padding: '7px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', fontSize: '12px' }}
+                      >
+                        {saydiVoiceConfig.voices.length === 0 && (
+                          <option value={saydiVoiceConfig.defaultVoiceId}>{saydiVoiceConfig.defaultVoiceId}</option>
+                        )}
+                        {saydiVoiceConfig.voices.map((v: any) => (
+                          <option key={v.voice_id} value={v.voice_id}>
+                            {v.display_name || v.voice_id}{v.gender ? ` · ${v.gender}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handlePreviewAnnouncementVoice}
+                        disabled={!broadcastVoiceEnabled || voicePreviewBusy}
+                        style={{ padding: '7px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--brand)', background: 'transparent', color: 'var(--brand)', cursor: voicePreviewBusy ? 'wait' : 'pointer', fontWeight: 700, fontSize: '12px', opacity: voicePreviewBusy ? 0.6 : 1 }}
+                      >
+                        {voicePreviewBusy ? 'Đang tạo...' : '▶ Nghe thử'}
+                      </button>
+                    </div>
+                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, margin: '8px 0 4px' }}>
+                      Nội dung đọc (bỏ trống = đọc Tiêu đề + Tóm tắt):
+                    </label>
+                    <textarea
+                      rows={2}
+                      maxLength={4096}
+                      placeholder="Ví dụ: Kính mời toàn thể nhân sự tham dự họp lúc 9 giờ sáng ngày mai..."
+                      value={broadcastVoiceText}
+                      onChange={(e) => setBroadcastVoiceText(e.target.value)}
+                      disabled={!broadcastVoiceEnabled}
+                      style={{ width: '100%', padding: '8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', fontSize: '12px' }}
+                    />
+                    <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>{broadcastVoiceText.length}/4096 ký tự</div>
+                  </>
+                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '12px' }}>

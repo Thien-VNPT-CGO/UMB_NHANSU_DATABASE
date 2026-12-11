@@ -101,6 +101,14 @@ import { getRedisStatus } from './config/redis.js';
 import { contractKeyOf } from './utils/contracts.js';
 import { PayrollService, financeSheetsSyncState } from './services/payroll.service.js';
 import { NotificationsService } from './services/notifications.service.js';
+import {
+  SaydivoiceService,
+  cleanupAnnouncementAudioBefore,
+  hasAnnouncementAudio,
+  readAnnouncementAudio,
+  saveAnnouncementAudio,
+  toVietnameseSaydiError,
+} from './services/saydivoice.service.js';
 import { createSupportBotService, listSupportAudit, recordSupportError } from './services/support/index.js';
 import { createEmployeeTicketService } from './services/support/employee-ticket.service.js';
 import { sendMessage } from './services/support/telegram.client.js';
@@ -150,6 +158,7 @@ import {
   adjustmentCreateBody,
   adjustmentsQuery,
   announcementBody,
+  announcementVoicePreviewBody,
   archiveEventsQuery,
   attendanceEventBody,
   attendanceEventsQuery,
@@ -521,6 +530,19 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
   );
   const payrollService = new PayrollService(adapter, undefined, salaryConfigService);
   const notificationsService = new NotificationsService(adapter);
+  // SaydiVoice: chuyển nội dung thông báo thành giọng đọc MP3 (khoá lấy từ SAYDI_API_KEY).
+  const saydivoiceService = new SaydivoiceService();
+  // Dọn file giọng đọc cũ (mặc định giữ 30 ngày) để không phình dung lượng VPS.
+  setTimeout(() => {
+    try {
+      const keepDays = Math.max(1, Number(process.env.ANNOUNCEMENT_AUDIO_KEEP_DAYS) || 30);
+      const cutoff = new Date(Date.now() - keepDays * 86_400_000).toISOString().slice(0, 10);
+      const cleaned = cleanupAnnouncementAudioBefore(cutoff);
+      if (cleaned.removed > 0) console.log(`[saydivoice] cleaned ${cleaned.removed} old announcement audio files`);
+    } catch (err: any) {
+      console.warn('[saydivoice] audio cleanup failed:', err?.message || err);
+    }
+  }, 60_000);
   payrollService.setNotificationsService(notificationsService);
   // AI giám sát sự cố qua Telegram: nhận lỗi + ảnh, xác minh nhân viên, chẩn đoán,
   // tạo ticket và chuyển Admin duyệt tạo PR (xem services/support/*).
@@ -9543,6 +9565,16 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         }
       } catch { /* chỉ bổ sung hiển thị, không chặn hộp thư */ }
 
+      // Gắn cờ giọng đọc để cổng nhân viên hiện nút "Nghe thông báo".
+      filtered = filtered.map((n: any) => {
+        if (!hasAnnouncementAudio(String(n?.notification_id || ''))) return n;
+        return {
+          ...n,
+          has_audio: true,
+          audio_url: `/me/announcements/${encodeURIComponent(String(n.notification_id))}/audio`,
+        };
+      });
+
       res.json(filtered);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
@@ -9572,9 +9604,106 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     }
   });
 
+  const ANNOUNCEMENT_VOICE_ROLES = ['DIRECTOR', 'ADMIN', 'MARKETING'];
+
+  // Danh sách giọng đọc SaydiVoice (mặc định tiếng Việt) để Admin chọn khi soạn thông báo.
+  app.get('/announcements/voices', authMiddleware, requireRole(ANNOUNCEMENT_VOICE_ROLES as any), async (_req, res) => {
+    const enabled = saydivoiceService.isEnabled();
+    const defaultVoiceId = saydivoiceService.defaultVoiceId;
+    if (!enabled) {
+      return res.json({
+        enabled: false,
+        defaultVoiceId,
+        voices: [],
+        message: 'Chưa cấu hình SAYDI_API_KEY trên máy chủ. Thêm khoá SaydiVoice vào apps/backend/.env rồi khởi động lại backend.',
+      });
+    }
+    try {
+      const voices = await saydivoiceService.listVoices({ lang: 'vi', limit: 60 });
+      res.json({ enabled: true, defaultVoiceId, voices });
+    } catch (err: any) {
+      console.warn('[saydivoice] list voices failed:', err?.message || err);
+      res.json({
+        enabled: true,
+        defaultVoiceId,
+        voices: [],
+        error: 'SAYDI_VOICES_FAILED',
+        message: toVietnameseSaydiError(err),
+      });
+    }
+  });
+
+  // Nghe thử giọng đọc trước khi gửi (trả thẳng audio bytes, không lưu file).
+  app.post('/announcements/preview', authMiddleware, requireRole(ANNOUNCEMENT_VOICE_ROLES as any), validate({ body: announcementVoicePreviewBody }), async (req, res) => {
+    if (!saydivoiceService.isEnabled()) {
+      return res.status(503).json({
+        error: 'SAYDI_NOT_CONFIGURED',
+        message: toVietnameseSaydiError({ code: 'SAYDI_NOT_CONFIGURED' }),
+      });
+    }
+    try {
+      const audio = await saydivoiceService.synthesize({
+        text: req.body.text,
+        voiceId: req.body.voiceId,
+        speed: req.body.speed,
+      });
+      res.setHeader('Content-Type', audio.mime);
+      res.setHeader('Content-Length', String(audio.buffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Saydi-Voice', audio.voiceId);
+      res.setHeader('X-Saydi-Chars', String(audio.characters));
+      return res.send(audio.buffer);
+    } catch (err: any) {
+      console.warn('[saydivoice] preview failed:', err?.message || err);
+      return res.status(Number(err?.status) === 429 ? 429 : 502).json({
+        error: 'SAYDI_PREVIEW_FAILED',
+        message: toVietnameseSaydiError(err),
+      });
+    }
+  });
+
+  // Admin/HR/MKT nghe lại giọng đọc đã tạo của một thông báo.
+  app.get('/announcements/:id/audio', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'HR', 'MARKETING']), validate({ params: idParams }), async (req, res) => {
+    try {
+      const buffer = readAnnouncementAudio(req.params.id);
+      if (!buffer) {
+        return res.status(404).json({ error: 'ANNOUNCEMENT_AUDIO_NOT_FOUND', message: 'Thông báo này chưa có giọng đọc.' });
+      }
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Length', String(buffer.length));
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.send(buffer);
+    } catch (err: any) {
+      res.status(500).json({ error: 'ANNOUNCEMENT_AUDIO_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  // Nhân viên phát lại giọng đọc của thông báo nằm trong Hộp thư của mình.
+  app.get('/me/announcements/:id/audio', authMiddleware, validate({ params: idParams }), async (req: AuthenticatedRequest, res) => {
+    try {
+      const recipientId = req.user?.employeeId || req.user?.id;
+      if (!recipientId) return res.status(403).json({ error: 'NOT_AN_EMPLOYEE' });
+      const items = await notificationsService.getInbox(recipientId);
+      const allowed = (items || []).some(n => String(n.notification_id || '') === req.params.id);
+      if (!allowed) {
+        return res.status(404).json({ error: 'ANNOUNCEMENT_NOT_FOUND', message: 'Không tìm thấy thông báo này trong hộp thư của bạn.' });
+      }
+      const buffer = readAnnouncementAudio(req.params.id);
+      if (!buffer) {
+        return res.status(404).json({ error: 'ANNOUNCEMENT_AUDIO_NOT_FOUND', message: 'Thông báo này chưa có giọng đọc.' });
+      }
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Length', String(buffer.length));
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.send(buffer);
+    } catch (err: any) {
+      res.status(500).json({ error: 'ANNOUNCEMENT_AUDIO_FAILED', message: err?.message || String(err) });
+    }
+  });
+
   app.post('/announcements', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'MARKETING']), validate({ body: announcementBody }), async (req: AuthenticatedRequest, res) => {
     try {
-      const { title, summary, recipientIds, severity, targetPath } = req.body;
+      const { title, summary, recipientIds, severity, targetPath, generateVoice, voiceId, voiceText } = req.body;
       const result = await notificationsService.sendNotification({
         recipientIds: recipientIds || ['ALL'],
         type: 'announcement.broadcast',
@@ -9584,7 +9713,33 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         targetPath,
         actorId: req.user!.id,
       });
-      res.json(result);
+      const notificationId = result.result.outbox.notification_id;
+
+      // Tự tạo giọng đọc ngay sau khi gửi. Lỗi TTS không được làm hỏng thông báo:
+      // thông báo vẫn tới hộp thư, chỉ trả thêm trạng thái lỗi cho Admin biết.
+      let voice: any = { enabled: saydivoiceService.isEnabled(), generated: false };
+      if (saydivoiceService.isEnabled() && generateVoice !== false) {
+        const text = String(voiceText || [title, summary].filter((s: any) => String(s || '').trim()).join('. ')).trim();
+        try {
+          const audio = await saydivoiceService.synthesize({ text, voiceId });
+          saveAnnouncementAudio(notificationId, audio.buffer);
+          // Báo realtime để cổng nhân viên hiện nút "Nghe thông báo" ngay,
+          // không phải chờ F5 (thông báo đã phát trước khi file MP3 tạo xong).
+          broadcastUpdate('notifications', { action: 'audio-ready', id: notificationId });
+          voice = {
+            enabled: true,
+            generated: true,
+            voiceId: audio.voiceId,
+            characters: audio.characters,
+            audioUrl: `/announcements/${notificationId}/audio`,
+          };
+        } catch (err: any) {
+          console.warn('[saydivoice] announcement audio failed:', err?.message || err);
+          voice = { enabled: true, generated: false, error: toVietnameseSaydiError(err) };
+        }
+      }
+
+      res.json({ ...result, voice });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -10374,7 +10529,14 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
   app.get('/admin/notifications', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'HR', 'MARKETING']), async (req, res) => {
     try {
       const inboxes = await adapter.getInboxForRecipient('ALL');
-      res.json(inboxes);
+      res.json((inboxes || []).map((n: any) => {
+        if (!hasAnnouncementAudio(String(n?.notification_id || ''))) return n;
+        return {
+          ...n,
+          has_audio: true,
+          audio_url: `/announcements/${encodeURIComponent(String(n.notification_id))}/audio`,
+        };
+      }));
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

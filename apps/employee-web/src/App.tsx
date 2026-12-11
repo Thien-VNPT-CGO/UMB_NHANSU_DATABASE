@@ -922,6 +922,61 @@ export function App() {
   // Tab Đổi ca đang tải lịch tương lai (để không báo "không có lịch" trong lúc chờ).
   const [swapShiftsLoading, setSwapShiftsLoading] = useState(false);
   const [notifications, setNotifications] = useState<any[]>([]);
+  // SaydiVoice: trình phát giọng đọc thông báo trong Hộp thư (mỗi lần chỉ phát 1 file).
+  const announcementAudioRef = useRef<HTMLAudioElement | null>(null);
+  const announcementAudioUrlRef = useRef<string | null>(null);
+  const [announcementAudioId, setAnnouncementAudioId] = useState<string | null>(null);
+  const [announcementAudioBusy, setAnnouncementAudioBusy] = useState<string | null>(null);
+
+  /** Phát / dừng giọng đọc SaydiVoice của một thông báo trong Hộp thư. */
+  const toggleAnnouncementAudio = async (n: any) => {
+    const id = String(n?.notification_id || n?.inbox_id || '');
+    if (!id) return;
+    const player = announcementAudioRef.current;
+    // Bấm lại đúng thông báo đang phát -> dừng.
+    if (player && announcementAudioId === id) {
+      try { player.pause(); } catch { /* bỏ qua */ }
+      if (announcementAudioUrlRef.current) URL.revokeObjectURL(announcementAudioUrlRef.current);
+      announcementAudioRef.current = null;
+      announcementAudioUrlRef.current = null;
+      setAnnouncementAudioId(null);
+      return;
+    }
+    try { player?.pause(); } catch { /* bỏ qua */ }
+    if (announcementAudioUrlRef.current) URL.revokeObjectURL(announcementAudioUrlRef.current);
+    announcementAudioRef.current = null;
+    announcementAudioUrlRef.current = null;
+    setAnnouncementAudioId(null);
+    setAnnouncementAudioBusy(id);
+    try {
+      const res = await fetch(`${getApiBase()}${n?.audio_url || `/me/announcements/${encodeURIComponent(id)}/audio`}`, {
+        headers: { Authorization: `Bearer ${getAuthToken()}` },
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as any)?.message || `Không tải được giọng đọc (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      announcementAudioRef.current = audio;
+      announcementAudioUrlRef.current = url;
+      setAnnouncementAudioId(id);
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        if (announcementAudioRef.current === audio) {
+          announcementAudioRef.current = null;
+          announcementAudioUrlRef.current = null;
+          setAnnouncementAudioId(null);
+        }
+      };
+      await audio.play();
+    } catch (err: any) {
+      showToast(err?.message || 'Không phát được giọng đọc thông báo.');
+    } finally {
+      setAnnouncementAudioBusy(null);
+    }
+  };
 
   // Nguồn ca làm việc CHUẨN dùng chung cho Trang chủ, Điểm danh, Lịch tuần và
   // Đổi ca (Tab 6). dedupeShifts chuẩn hóa date về YYYY-MM-DD + khử trùng.
@@ -2501,6 +2556,14 @@ export function App() {
       // 1. Phổ quát các thay đổi dữ liệu theo entity
       socket.on('data:updated', (p: any) => {
         const entity = p?.entity;
+        // Giọng đọc SaydiVoice vừa tạo xong sau khi thông báo đã phát: tải lại
+        // riêng danh sách hộp thư để hiện nút "Nghe thông báo" ngay.
+        if (entity === 'notifications' && String(p?.data?.action || '') === 'audio-ready') {
+          apiRequest('/me/notifications')
+            .then(list => { if (Array.isArray(list)) setNotifications(list); })
+            .catch(() => null);
+          return;
+        }
         // Sự kiện cá nhân / thông báo: luồng submit + notification.created lo;
         // tránh full reload toàn cổng cho mỗi lần đọc thông báo hay tự cập nhật hồ sơ.
         if (entity === 'me' || entity === 'notifications') return;
@@ -8324,6 +8387,32 @@ export function App() {
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
                         {n.created_at ? new Date(n.created_at).toLocaleString('vi-VN') : ''}
                       </div>
+                      {/* SaydiVoice: nghe lại bản tin phát thanh (nếu Admin đã tạo giọng đọc). */}
+                      {n.has_audio && (
+                        <div style={{ marginTop: '8px' }}>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); void toggleAnnouncementAudio(n); }}
+                            disabled={announcementAudioBusy === String(n.notification_id || n.inbox_id)}
+                            style={{
+                              display: 'inline-flex', alignItems: 'center', gap: '6px',
+                              padding: '6px 12px', borderRadius: '999px',
+                              border: '1px solid var(--brand)',
+                              backgroundColor: announcementAudioId === String(n.notification_id || n.inbox_id) ? 'var(--brand)' : 'transparent',
+                              color: announcementAudioId === String(n.notification_id || n.inbox_id) ? '#FFF' : 'var(--brand)',
+                              fontSize: '12px', fontWeight: 700,
+                              cursor: announcementAudioBusy === String(n.notification_id || n.inbox_id) ? 'wait' : 'pointer',
+                              opacity: announcementAudioBusy === String(n.notification_id || n.inbox_id) ? 0.6 : 1,
+                            }}
+                          >
+                            {announcementAudioBusy === String(n.notification_id || n.inbox_id)
+                              ? 'Đang tải...'
+                              : announcementAudioId === String(n.notification_id || n.inbox_id)
+                                ? '■ Dừng phát'
+                                : '▶ Nghe thông báo'}
+                          </button>
+                        </div>
+                      )}
                       {/* Thông báo lịch kiểm tra đầu ra: cho bấm Meet NGAY trong thông báo
                           (trước đây chỉ có link ở Trang chủ nên NV không thấy).
                           Ưu tiên link gắn trong chính thông báo (server luôn dựng lại
