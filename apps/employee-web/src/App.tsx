@@ -925,8 +925,12 @@ export function App() {
   // SaydiVoice: trình phát giọng đọc thông báo trong Hộp thư (mỗi lần chỉ phát 1 file).
   const announcementAudioRef = useRef<HTMLAudioElement | null>(null);
   const announcementAudioUrlRef = useRef<string | null>(null);
+  const announcementAudioIdRef = useRef<string | null>(null);
   const [announcementAudioId, setAnnouncementAudioId] = useState<string | null>(null);
   const [announcementAudioBusy, setAnnouncementAudioBusy] = useState<string | null>(null);
+
+  // Giữ bản ref song song để handler realtime (closure cũ) luôn đọc đúng trạng thái.
+  useEffect(() => { announcementAudioIdRef.current = announcementAudioId; }, [announcementAudioId]);
 
   /** Phát / dừng giọng đọc SaydiVoice của một thông báo trong Hộp thư. */
   const toggleAnnouncementAudio = async (n: any) => {
@@ -976,6 +980,51 @@ export function App() {
       await audio.play();
     } catch (err: any) {
       showToast(err?.message || 'Không phát được giọng đọc thông báo.');
+    } finally {
+      setAnnouncementAudioBusy(null);
+    }
+  };
+
+  /**
+   * Tự đọc khi có thông báo MỚI tới qua realtime. Chỉ dùng ref + setState nên
+   * closure trong socket effect luôn chạy đúng dù effect chỉ đăng ký 1 lần.
+   * Trình duyệt có thể chặn tự phát nếu người dùng chưa bấm gì -> im lặng bỏ qua,
+   * nhân viên vẫn bấm "▶ Nghe thông báo" được.
+   */
+  const autoPlayAnnouncementAudio = async (inboxId: string) => {
+    const id = String(inboxId || '');
+    if (!id) return;
+    if (announcementAudioIdRef.current === id && announcementAudioRef.current) return;
+    try {
+      announcementAudioRef.current?.pause();
+      if (announcementAudioUrlRef.current) URL.revokeObjectURL(announcementAudioUrlRef.current);
+      announcementAudioRef.current = null;
+      announcementAudioUrlRef.current = null;
+      setAnnouncementAudioId(null);
+      setAnnouncementAudioBusy(id);
+      // POST: server tự tạo giọng đọc từ chính nội dung thông báo rồi trả MP3.
+      const res = await fetch(`${getApiBase()}/me/notifications/${encodeURIComponent(id)}/audio`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${getAuthToken()}` },
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      announcementAudioRef.current = audio;
+      announcementAudioUrlRef.current = url;
+      setAnnouncementAudioId(id);
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        if (announcementAudioRef.current === audio) {
+          announcementAudioRef.current = null;
+          announcementAudioUrlRef.current = null;
+          setAnnouncementAudioId(null);
+        }
+      };
+      await audio.play();
+    } catch (err: any) {
+      console.warn('[saydivoice] autoplay notice skipped:', err?.message || err);
     } finally {
       setAnnouncementAudioBusy(null);
     }
@@ -2750,6 +2799,8 @@ export function App() {
         // reload toàn bộ mỗi lượt đồng nghiệp chấm công; sự kiện của chính mình
         // đã có handler riêng (leave.updated, swap.updated, adjustment.updated...).
         if (String(p?.type || '').startsWith('emp.')) return;
+        // Có thông báo mới tới -> tự tạo giọng đọc từ nội dung và phát lên.
+        if (p?.inboxId) void autoPlayAnnouncementAudio(String(p.inboxId));
         reload(undefined, p);
         // Thông báo nhắc check-in đúng chi nhánh – ca làm: hiện toast ngay để NV
         // không bỏ lỡ giờ vào ca (đồng thời lưu trong Hộp thư thông báo).
