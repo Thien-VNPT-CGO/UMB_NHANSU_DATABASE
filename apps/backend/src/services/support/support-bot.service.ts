@@ -121,6 +121,9 @@ import {
 const MAX_PHOTOS_PER_TICKET = 6;
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 const MAX_USER_TURNS = 8;
+/** Giới hạn tham chiếu thẻ Telegram giữ trong RAM để tránh phình bộ nhớ. */
+const MAX_CARD_REFS_PER_ITEM = 60;
+const MAX_TRACKED_CARDS = 500;
 
 interface SupportBotDeps {
   adapter: any;
@@ -505,6 +508,10 @@ export class SupportBotService {
   private initPromise: Promise<void> | null = null;
   /** Gộp các lần ký/phát hành liên tiếp thành 1 thẻ lương duy nhất. */
   private payrollNotifyPending = new Map<string, { summary: PayrollAutoApproveSummary; timer: NodeJS.Timeout }>();
+  /** Thẻ phiếu điều chỉnh công đã gửi: gỡ nút Duyệt/Từ chối trên MỌI nhóm khi phiếu xử lý xong. */
+  private adjustmentCards = new Map<string, Array<{ chatId: string; messageId: number }>>();
+  /** Thẻ sự cố đã gửi Admin: gỡ nút Duyệt/Từ chối sau khi xử lý (Telegram hoặc web). */
+  private ticketCards = new Map<string, Array<{ chatId: string; messageId: number; text: string }>>();
 
   constructor(deps: SupportBotDeps) {
     this.adapter = deps.adapter;
@@ -1854,7 +1861,7 @@ export class SupportBotService {
           // Bỏ nút trên thẻ cũ để tránh bấm duyệt lặp.
           const messageId = Number(query?.message?.message_id || 0);
           if (messageId) {
-            await editMessageReplyMarkup(chatId, messageId).catch(() => undefined);
+            await this.clearTelegramCardKeyboard(chatId, messageId);
           }
         } catch (err: any) {
           await sendMessage(chatId, [
@@ -1870,6 +1877,9 @@ export class SupportBotService {
         const session = await this.loadSession(sessionKey);
         session.state = 'AWAIT_REJECT_REASON';
         session.data.reject_ticket_id = ticketId;
+        // Nhớ đúng thẻ vừa bấm để gỡ nút sau khi nhập xong lý do (kể cả khi bot restart).
+        session.data.reject_card_chat_id = chatId;
+        session.data.reject_card_message_id = Number(query?.message?.message_id || 0);
         await this.save(session);
         await sendMessage(chatId, [
           uiHeader('📝 <b>LÝ DO TỪ CHỐI</b>', `Mã · <code>${escapeHtml(ticketId)}</code>`),
@@ -1996,12 +2006,95 @@ export class SupportBotService {
     // (ảnh có thể chỉ còn trên đĩa/Drive với mã DRV_LOCAL_*).
     const photo = options.withPhoto === false ? null : await this.readAdjustmentPhoto(adj);
     const cardAdj: AdjustmentLike = { ...adj, has_photo: Boolean(photo?.buffer?.length) };
+    // Phiếu đã duyệt/từ chối thì KHÔNG bao giờ hiện lại nút thao tác.
+    const pending = String(adj?.status || 'PENDING').toUpperCase() === 'PENDING';
+    const withButtons = options.withButtons !== false && pending;
     const text = formatAdjustmentCard(cardAdj, employee);
     const sent = await sendMessage(chatId, text, {
-      ...(options.withButtons === false ? {} : { replyMarkup: buildAdjustmentKeyboard(String(adj?.adjustment_id || '')) }),
+      ...(withButtons ? { replyMarkup: buildAdjustmentKeyboard(String(adj?.adjustment_id || '')) } : {}),
     });
+    if (withButtons) {
+      this.rememberAdjustmentCard(
+        String(adj?.adjustment_id || ''),
+        chatId,
+        Number(sent?.result?.message_id || 0),
+      );
+    }
     if (photo) await this.sendAdjustmentPhotoBuffer(chatId, adj, photo);
     return sent;
+  }
+
+  /** Ghi nhớ thẻ phiếu vừa gửi để sau này gỡ nút ở đúng chat + message. */
+  private rememberAdjustmentCard(adjId: string, chatId: string, messageId: number): void {
+    const id = String(adjId || '').trim();
+    const mid = Number(messageId) || 0;
+    if (!id || !mid) return;
+    const refs = this.adjustmentCards.get(id) || [];
+    if (!refs.some(ref => ref.chatId === String(chatId) && ref.messageId === mid)) {
+      refs.push({ chatId: String(chatId), messageId: mid });
+    }
+    if (refs.length > MAX_CARD_REFS_PER_ITEM) refs.splice(0, refs.length - MAX_CARD_REFS_PER_ITEM);
+    this.adjustmentCards.set(id, refs);
+    while (this.adjustmentCards.size > MAX_TRACKED_CARDS) {
+      const oldest = this.adjustmentCards.keys().next().value;
+      if (!oldest) break;
+      this.adjustmentCards.delete(oldest);
+    }
+  }
+
+  /** Gỡ bàn phím khỏi thẻ; nếu Telegram không cho sửa thì xóa thẻ cũ để nút không còn bấm được. */
+  private async clearTelegramCardKeyboard(
+    chatId: string,
+    messageId: number,
+  ): Promise<'edited' | 'deleted' | false> {
+    const mid = Number(messageId) || 0;
+    if (!chatId || !mid) return false;
+    const cleared = await editMessageReplyMarkup(chatId, mid).catch(() => ({ ok: false } as any));
+    if (cleared.ok) return 'edited';
+    // Bàn phím đã được gỡ trước đó (Telegram báo "message is not modified").
+    if (/not modified/i.test(String((cleared as any)?.description || ''))) return 'edited';
+    const deleted = await deleteMessage(chatId, mid).catch(() => ({ ok: false } as any));
+    return deleted.ok ? 'deleted' : false;
+  }
+
+  /**
+   * Phiếu đã xử lý: gỡ nút Duyệt/Từ chối trên TẤT CẢ thẻ đã gửi (mọi nhóm Nội bộ)
+   * và đổi nội dung thẻ sang trạng thái mới để HR nhìn là biết phiếu đã duyệt/chưa.
+   * Dùng chung cho cả duyệt qua Telegram lẫn duyệt trên web.
+   */
+  async retireAdjustmentCards(
+    adjustmentId: string,
+    options: { skipChatId?: string; skipMessageId?: number } = {},
+  ): Promise<void> {
+    if (!isTelegramConfigured()) return;
+    const adjId = String(adjustmentId || '').trim();
+    if (!adjId) return;
+    const refs = this.adjustmentCards.get(adjId) || [];
+    if (!refs.length) return;
+    const adj = await this.getAdjustmentById(adjId).catch(() => null);
+    const status = String(adj?.status || '').toUpperCase();
+    // Chỉ gỡ nút khi phiếu đã có kết quả cuối; phiếu còn chờ thì giữ nguyên.
+    if (status !== 'APPROVED' && status !== 'REJECTED') return;
+    const employee = await this.resolveAdjustmentEmployee(adj).catch(() => null);
+    const text = formatAdjustmentCard(adj, employee);
+    const skipChatId = String(options.skipChatId || '');
+    const skipMessageId = Number(options.skipMessageId || 0);
+    await Promise.allSettled(refs.map(async ref => {
+      if (skipChatId && ref.chatId === skipChatId && skipMessageId && ref.messageId === skipMessageId) return;
+      // reply_markup rỗng: Telegram gỡ hẳn bàn phím Duyệt/Từ chối khỏi thẻ.
+      const edited = await editMessageText(
+        ref.chatId,
+        ref.messageId,
+        text,
+        { inline_keyboard: [] },
+      ).catch(() => ({ ok: false } as any));
+      if (edited.ok) return;
+      const cleared = await this.clearTelegramCardKeyboard(ref.chatId, ref.messageId);
+      // Không sửa được thẻ (thẻ quá cũ/đã xóa): ít nhất gửi trạng thái mới để
+      // nhóm biết phiếu đã xử lý, không còn nút nào bấm được.
+      if (cleared) await sendMessage(ref.chatId, text).catch(() => undefined);
+    }));
+    this.adjustmentCards.delete(adjId);
   }
 
   /**
@@ -2103,6 +2196,13 @@ export class SupportBotService {
     }
     if (String(adj?.status || '').toUpperCase() !== 'PENDING') {
       await answerCallbackQuery(callbackId, 'Phiếu này đã được xử lý');
+      // Thẻ cũ có thể còn nút nếu phiếu đã được duyệt ở nhóm khác / trên web:
+      // gỡ nút ngay trên thẻ vừa bấm và trên mọi thẻ đã gửi.
+      const staleMessageId = Number(query?.message?.message_id || 0);
+      if (staleMessageId) {
+        await this.clearTelegramCardKeyboard(chatId, staleMessageId);
+      }
+      await this.retireAdjustmentCards(adjId).catch(() => undefined);
       await sendMessage(chatId, [
         uiHeader('ℹ️ <b>PHIẾU ĐÃ XỬ LÝ</b>', `<code>${escapeHtml(adjId)}</code>`),
         '',
@@ -2178,15 +2278,20 @@ export class SupportBotService {
       session.data.adjustment_pin_attempts = attempts;
       if (attempts >= 3) {
         await this.deleteMessages(chatId, this.collectAdjustmentPinMessageIds(session));
+        const lockedAdjId = String(session.data.adjustment_id || '');
         await deleteSession(session.chat_id);
         await sendMessage(chatId, [
           uiHeader('🔒 <b>TẠM KHÓA DUYỆT PHIẾU</b>', 'Sai PIN 3 lần'),
           '',
           uiCard([
             'Phiếu vẫn ở trạng thái <b>chờ duyệt</b>.',
-            'Bấm lại nút trên thẻ phiếu để thử lại.',
+            'Bấm 🔎 Xem chi tiết trên thẻ phiếu để mở lại nút duyệt.',
           ]),
-        ].join('\n'));
+        ].join('\n'), {
+          ...(lockedAdjId
+            ? { replyMarkup: { inline_keyboard: [[uiButton('🔎 Xem chi tiết', `adj:detail:${lockedAdjId}`)]] } }
+            : {}),
+        });
         return;
       }
       const warning = await sendMessage(chatId, [
@@ -2286,12 +2391,28 @@ export class SupportBotService {
       const cardChatId = String(session.data.adjustment_card_chat_id || chatId);
       const cardMessageId = Number(session.data.adjustment_card_message_id || 0);
       if (cardMessageId) {
-        const edited = await editMessageText(cardChatId, cardMessageId, text);
-        if (!edited.ok) await sendMessage(chatId, text);
+        const edited = await editMessageText(
+          cardChatId,
+          cardMessageId,
+          text,
+          { inline_keyboard: [] },
+        );
+        if (!edited.ok) {
+          // Không sửa được thẻ cũ: gỡ nút (hoặc xóa thẻ) rồi gửi thẻ kết quả mới.
+          await this.clearTelegramCardKeyboard(cardChatId, cardMessageId);
+          await sendMessage(cardChatId, text);
+        }
       } else {
         await sendMessage(chatId, text);
       }
+      // Gỡ nút trên các thẻ phiếu còn lại ở nhóm Nội bộ khác (nếu có).
+      await this.retireAdjustmentCards(adjId, {
+        skipChatId: cardChatId,
+        skipMessageId: cardMessageId,
+      }).catch(() => undefined);
     } catch (err: any) {
+      // Có thể phiếu vừa được người khác duyệt/từ chối: dọn nút trên mọi thẻ.
+      await this.retireAdjustmentCards(adjId).catch(() => undefined);
       await sendMessage(chatId, [
         uiHeader('❌ <b>KHÔNG XỬ LÝ ĐƯỢC PHIẾU</b>', `<code>${escapeHtml(adjId)}</code>`),
         '',
@@ -2595,6 +2716,8 @@ export class SupportBotService {
 
   private async handleRejectReason(session: SupportSession, chatId: string, text: string): Promise<void> {
     const ticketId = String(session.data.reject_ticket_id || '');
+    const cardChatId = String(session.data.reject_card_chat_id || chatId);
+    const cardMessageId = Number(session.data.reject_card_message_id || 0);
     if (!ticketId) {
       await sendMessage(chatId, [
         uiHeader('🔎 <b>KHÔNG TÌM THẤY YÊU CẦU</b>'),
@@ -2623,8 +2746,16 @@ export class SupportBotService {
         uiCard([escapeHtml(err?.message || String(err))]),
       ].join('\n'));
     }
+    // Dù thành công hay phiếu đã được xử lý ở nơi khác, thẻ vừa bấm không được
+    // giữ lại nút Duyệt/Từ chối nữa.
+    if (cardMessageId) {
+      await this.clearTelegramCardKeyboard(cardChatId, cardMessageId).catch(() => undefined);
+    }
+    await this.retireTicketCards(ticketId).catch(() => undefined);
     session.state = 'IDLE';
     delete session.data.reject_ticket_id;
+    delete session.data.reject_card_chat_id;
+    delete session.data.reject_card_message_id;
     await this.save(session);
   }
 
@@ -3010,6 +3141,55 @@ export class SupportBotService {
     this.emitUpdate('support-tickets', { ticket_id: ticketId, status: ticket.status });
   }
 
+  /** Ghi nhớ thẻ sự cố đã gửi Admin để gỡ nút Duyệt/Từ chối khi xử lý xong. */
+  private rememberTicketCard(ticketId: string, chatId: string, messageId: number, text: string): void {
+    const id = String(ticketId || '').trim();
+    const mid = Number(messageId) || 0;
+    if (!id || !mid) return;
+    const refs = this.ticketCards.get(id) || [];
+    if (!refs.some(ref => ref.chatId === String(chatId) && ref.messageId === mid)) {
+      refs.push({ chatId: String(chatId), messageId: mid, text: String(text || '') });
+    }
+    if (refs.length > MAX_CARD_REFS_PER_ITEM) refs.splice(0, refs.length - MAX_CARD_REFS_PER_ITEM);
+    this.ticketCards.set(id, refs);
+    while (this.ticketCards.size > MAX_TRACKED_CARDS) {
+      const oldest = this.ticketCards.keys().next().value;
+      if (!oldest) break;
+      this.ticketCards.delete(oldest);
+    }
+  }
+
+  /** Gỡ nút quyết định trên mọi thẻ sự cố đã gửi Admin (mọi chat). */
+  private async retireTicketCards(
+    ticketId: string,
+    status?: 'APPROVED' | 'REJECTED',
+  ): Promise<void> {
+    if (!isTelegramConfigured()) return;
+    const id = String(ticketId || '').trim();
+    if (!id) return;
+    const refs = this.ticketCards.get(id) || [];
+    if (!refs.length) return;
+    const ticket = await getTicket(id).catch(() => null);
+    const finalStatus = status
+      || (String(ticket?.status || '').toUpperCase() === 'REJECTED' ? 'REJECTED' : 'APPROVED');
+    const label = finalStatus === 'REJECTED'
+      ? '❌ <b>ĐÃ TỪ CHỐI</b> · Không sửa/deploy yêu cầu này.'
+      : '✅ <b>ĐÃ DUYỆT</b> · Admin đã xử lý yêu cầu này.';
+    await Promise.allSettled(refs.map(async ref => {
+      const text = ref.text ? `${ref.text}\n\n${label}` : label;
+      const edited = await editMessageText(
+        ref.chatId,
+        ref.messageId,
+        text,
+        { inline_keyboard: [] },
+      ).catch(() => ({ ok: false } as any));
+      if (edited.ok) return;
+      const cleared = await this.clearTelegramCardKeyboard(ref.chatId, ref.messageId);
+      if (cleared) await sendMessage(ref.chatId, text).catch(() => undefined);
+    }));
+    this.ticketCards.delete(id);
+  }
+
   private async notifyAdmins(ticket: SupportTicket, options: { auto?: boolean } = {}): Promise<void> {
     const adminIds = getAdminChatIds();
     if (!adminIds.length) {
@@ -3054,7 +3234,7 @@ export class SupportBotService {
           const file = ticket.attachments[i];
           await sendPhoto(adminId, file.file_id, `📸 Ảnh ${i + 1}/${ticket.attachments.length} · <code>${escapeHtml(ticket.ticket_id)}</code>`);
         }
-        await sendMessage(adminId, header, {
+        const sent = await sendMessage(adminId, header, {
           replyMarkup: {
             inline_keyboard: auto
               ? [[uiButton('👁 Xem chi tiết', `dec:detail:${ticket.ticket_id}`)]]
@@ -3067,6 +3247,12 @@ export class SupportBotService {
               ],
           },
         });
+        this.rememberTicketCard(
+          String(ticket.ticket_id || ''),
+          String(adminId),
+          Number(sent?.result?.message_id || 0),
+          header,
+        );
       } catch (err: any) {
         recordSupportError({ source: 'support.notify-admin', message: err?.message || err });
       }
@@ -3176,16 +3362,29 @@ export class SupportBotService {
       ticket.github_pr_url ? `\n🔗 <b>Pull Request</b>\n${escapeHtml(ticket.github_pr_url)}` : '',
       ticket.github_error ? `\n⚠️ <b>Lỗi GitHub</b> · ${escapeHtml(ticket.github_error)}` : '',
       '',
-      uiTip('Admin duyệt mới tạo nhánh + PR. AI không tự sửa production.'),
+      String(ticket.status || '').toUpperCase() === 'AWAITING_ADMIN'
+        ? uiTip('Admin duyệt mới tạo nhánh + PR. AI không tự sửa production.')
+        : uiTip('Yêu cầu đã được xử lý — không còn nút duyệt/từ chối.'),
     ].filter(Boolean);
-    await sendMessage(chatId, lines.join('\n'), {
-      replyMarkup: {
-        inline_keyboard: [
-          [uiButton('✅ Duyệt & tạo PR', `dec:approve:${ticket.ticket_id}`), uiButton('❌ Từ chối', `dec:reject:${ticket.ticket_id}`)],
-          [uiButton('🔄 Cập nhật', `ticket:status:${ticket.ticket_id}`)],
-        ],
-      },
+    const canDecide = String(ticket.status || '').toUpperCase() === 'AWAITING_ADMIN';
+    const text = lines.join('\n');
+    const keyboard: any[][] = canDecide
+      ? [
+        [uiButton('✅ Duyệt & tạo PR', `dec:approve:${ticket.ticket_id}`), uiButton('❌ Từ chối', `dec:reject:${ticket.ticket_id}`)],
+        [uiButton('🔄 Cập nhật', `ticket:status:${ticket.ticket_id}`)],
+      ]
+      : [[uiButton('🔄 Cập nhật', `ticket:status:${ticket.ticket_id}`)]];
+    const sent = await sendMessage(chatId, text, {
+      replyMarkup: { inline_keyboard: keyboard },
     });
+    if (canDecide) {
+      this.rememberTicketCard(
+        String(ticket.ticket_id || ''),
+        chatId,
+        Number(sent?.result?.message_id || 0),
+        text,
+      );
+    }
   }
 
   private async isAdminActor(chatId: string, chatType: string, userId: string): Promise<boolean> {
@@ -3309,6 +3508,10 @@ export class SupportBotService {
       }) || updated;
     }
 
+    // Gỡ nút Duyệt/Từ chối trên thẻ sự cố ở mọi nhóm/chat ngay khi duyệt xong
+    // (kể cả duyệt từ web hay sau khi bot restart).
+    await this.retireTicketCards(ticketId, 'APPROVED').catch(() => undefined);
+
     if (options.notifyRequester !== false) {
       await this.notifyRequester(updated, [
         uiHeader(
@@ -3354,6 +3557,7 @@ export class SupportBotService {
     });
     if (!updated) throw new Error('Không cập nhật được yêu cầu');
 
+    await this.retireTicketCards(ticketId, 'REJECTED').catch(() => undefined);
     await this.notifyRequester(updated, [
       uiHeader('ℹ️ <b>YÊU CẦU CHƯA ĐƯỢC DUYỆT</b>', `Mã · <code>${escapeHtml(updated.ticket_id)}</code>`),
       '',

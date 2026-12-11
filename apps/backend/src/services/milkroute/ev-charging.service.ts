@@ -2,6 +2,19 @@ import { MockSheetsAdapter } from '../../repositories/mock-sheets.adapter.js';
 import { EVChargingTicket, EVShift, EVRouteStop } from '@ubm/shared';
 import { EVRouteService } from './ev-route.service.js';
 
+/** Mã người duyệt khi hệ thống tự động duyệt phiếu sạc (không phải nhân viên). */
+export const EV_CHARGING_AUTO_APPROVER = 'AUTO_BOT';
+
+/**
+ * Bot tự động duyệt phiếu sạc ngay khi tài xế tạo phiếu.
+ * Mặc định BẬT để tài xế sạc được ngay; đặt `EV_CHARGING_AUTO_APPROVE=0` để tắt
+ * và quay lại quy trình Giám đốc/Kế toán duyệt tay.
+ */
+export function isChargingAutoApproveEnabled(): boolean {
+  const raw = String(process.env.EV_CHARGING_AUTO_APPROVE ?? '1').trim().toLowerCase();
+  return !['0', 'false', 'off', 'no'].includes(raw);
+}
+
 export class EVChargingService {
   constructor(
     private readonly repo: MockSheetsAdapter,
@@ -49,13 +62,26 @@ export class EVChargingService {
     if (existingTicket) throw new Error('TICKET_EXISTS: Đã có phiếu sạc cho ca này vào ngày này');
 
     // Ghi qua repo để persist xuống ev_charging_tickets.
-    return this.repo.createEVChargingTicket({
+    const ticket = await this.repo.createEVChargingTicket({
       shift_id: input.shiftId,
       driver_id: shift.driver_id,
       requested_date: input.requestedDate,
       battery_level_pct: input.batteryLevelPct,
       notes: input.notes,
     });
+
+    // Bot Telegram tự động duyệt ngay: tài xế không phải chờ Giám đốc/Kế toán.
+    // Vẫn giữ nguyên mốc duyệt (director_approved_*) để báo cáo/audit nhận biết.
+    if (isChargingAutoApproveEnabled()) {
+      return this.repo.updateEVChargingTicket(ticket.ticket_id, {
+        status: 'APPROVED',
+        director_approved_by: EV_CHARGING_AUTO_APPROVER,
+        director_approved_at: new Date().toISOString(),
+        director_notes: 'Hệ thống tự động duyệt phiếu sạc khi tài xế tạo phiếu.',
+      });
+    }
+
+    return ticket;
   }
 
   /** HR duyệt phiếu sạc (Cấp 1) */

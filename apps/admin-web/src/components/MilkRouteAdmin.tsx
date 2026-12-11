@@ -1760,8 +1760,9 @@ const ShiftsView: React.FC<{ allEmployees: any[]; showToast: (m: string) => void
 const ChargingView: React.FC<{ showToast: (m: string) => void; canApprove: boolean; allEmployees: any[] }> = ({
   showToast, canApprove, allEmployees,
 }) => {
-  // Phiếu sạc đi thẳng tới Giám đốc hoặc Kế toán duyệt (bỏ bước HR).
-  const [filter, setFilter] = useState<string>(canApprove ? 'PENDING_DIRECTOR' : 'ALL');
+  // Phiếu sạc mặc định được bot tự động duyệt khi tài xế tạo; tab "Chờ duyệt"
+  // chỉ còn dùng khi tắt EV_CHARGING_AUTO_APPROVE.
+  const [filter, setFilter] = useState<string>('ALL');
   const [items, setItems] = useState<any[]>([]);
   const [busy, setBusy] = useState('');
 
@@ -1866,7 +1867,12 @@ const ChargingView: React.FC<{ showToast: (m: string) => void; canApprove: boole
 
               <div style={{ fontSize: '11.5px', color: MUTED, fontWeight: 600, marginTop: '6px', lineHeight: 1.7 }}>
                 {t.hr_approved_at && <div>✅ HR duyệt (bước cũ) {fmtTime(t.hr_approved_at)}{t.hr_notes ? ` — ${t.hr_notes}` : ''}</div>}
-                {t.director_approved_at && <div>✅ Giám đốc/Kế toán duyệt {fmtTime(t.director_approved_at)}{t.director_notes ? ` — ${t.director_notes}` : ''}</div>}
+                {t.director_approved_at && (
+                  <div>
+                    {t.director_approved_by === 'AUTO_BOT' ? '🤖 Bot tự động duyệt' : '✅ Giám đốc/Kế toán duyệt'} {fmtTime(t.director_approved_at)}
+                    {t.director_notes ? ` — ${t.director_notes}` : ''}
+                  </div>
+                )}
                 {t.status === 'REJECTED' && (t.hr_notes || t.director_notes) && (
                   <div style={{ color: '#B91C1C', fontWeight: 700 }}>❌ Lý do: {t.hr_notes || t.director_notes}</div>
                 )}
@@ -1906,8 +1912,9 @@ const ChargingView: React.FC<{ showToast: (m: string) => void; canApprove: boole
       </div>
 
       <div style={{ marginTop: '14px', padding: '10px 12px', backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '9px', fontSize: '11.5px', fontWeight: 600, color: '#1E40AF', lineHeight: 1.7 }}>
-        <b>Quy trình:</b> tài xế tạo phiếu sạc → <b>Giám đốc hoặc Kế toán duyệt</b> (bỏ bước HR) →
+        <b>Quy trình:</b> tài xế tạo phiếu sạc → <b>bot tự động duyệt ngay</b> và báo nhóm Telegram vận hành →
         tài xế bắt đầu sạc đúng ngày đăng ký (ghim GPS tại trạm) → kết thúc sạc tự ghi kWh.
+        <br />Khi cần duyệt tay, đặt <code>EV_CHARGING_AUTO_APPROVE=0</code> — phiếu sẽ quay lại tab <b>Chờ duyệt</b>.
       </div>
     </Card>
   );

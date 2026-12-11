@@ -105,6 +105,7 @@ import { createSupportBotService, listSupportAudit, recordSupportError } from '.
 import { createEmployeeTicketService } from './services/support/employee-ticket.service.js';
 import { sendMessage } from './services/support/telegram.client.js';
 import {
+  formatVnDateTime,
   initHrFeed,
   notifyHrFeed,
   notifyHrFeedFromBroadcast,
@@ -300,6 +301,7 @@ import { buildZipStore } from './utils/zip-store.js';
 import { getThemeScheduleState, normalizeThemeSchedule } from './utils/theme-schedule.js';
 import { lateFineFor } from './services/payroll.service.js';
 import { createMilkRouteModule } from './services/milkroute/index.js';
+import { EV_CHARGING_AUTO_APPROVER } from './services/milkroute/ev-charging.service.js';
 import { normalizeEvDay } from './services/milkroute/ev-drive.service.js';
 import { EV_TEST_MODE_KEY, isEvTestModeEnabled } from './services/milkroute/ev-test-mode.js';
 
@@ -1259,6 +1261,10 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       if (!t) return res.status(404).json({ error: 'TICKET_NOT_FOUND' });
       ev.realtime.broadcastChargingStatus(t.ticket_id, t.shift_id, t.driver_id, 'APPROVED', { level: 'DIRECTOR' });
       broadcastUpdate('evChargingTicket', { action: 'approve-director', id: t.ticket_id });
+      void notifyChargingTicketApproved(t, {
+        auto: false,
+        approverLabel: (req.user as any)?.fullName || req.user!.id,
+      });
       res.json(t);
     } catch (err: any) { evErr(res, err); }
   });
@@ -1712,8 +1718,18 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
         batteryLevelPct: req.body.battery_level_pct,
         notes: req.body.notes,
       });
-      ev.realtime.broadcastChargingStatus(t.ticket_id, t.shift_id, t.driver_id, 'PENDING_DIRECTOR', { status: t.status });
-      broadcastUpdate('evChargingTicket', { action: 'create', id: t.ticket_id });
+      // Bot tự duyệt ngay khi tạo (mặc định) → broadcast APPROVED + báo Telegram.
+      // Tắt bằng EV_CHARGING_AUTO_APPROVE=0 để quay lại chờ Giám đốc/Kế toán.
+      const autoApproved = t.status === 'APPROVED';
+      ev.realtime.broadcastChargingStatus(
+        t.ticket_id,
+        t.shift_id,
+        t.driver_id,
+        autoApproved ? 'APPROVED' : 'PENDING_DIRECTOR',
+        { status: t.status, level: autoApproved ? 'AUTO' : undefined },
+      );
+      broadcastUpdate('evChargingTicket', { action: autoApproved ? 'approve-director' : 'create', id: t.ticket_id });
+      if (autoApproved) void notifyChargingTicketApproved(t, { auto: true });
       res.status(201).json(t);
     } catch (err: any) { evErr(res, err); }
   });
@@ -1969,6 +1985,42 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     if (type === 'HANG_TUAN') return 'Nghỉ OFF tuần';
     if (type === 'THU_VIEC') return 'Nghỉ thử việc';
     return type || 'Nghỉ phép';
+  };
+
+  /**
+   * Thẻ Telegram "Thông báo vận hành" khi phiếu sạc được duyệt.
+   * Dùng chung cho cả duyệt tự động (bot) và duyệt tay của Giám đốc/Kế toán.
+   */
+  const notifyChargingTicketApproved = async (
+    ticket: any,
+    opts?: { auto?: boolean; approverLabel?: string },
+  ): Promise<void> => {
+    if (!ticket?.ticket_id) return;
+    try {
+      const driver: any = ticket.driver_id
+        ? await employeesService.getEmployee(String(ticket.driver_id)).catch(() => null)
+        : null;
+      const auto = opts?.auto ?? String(ticket.director_approved_by || '') === EV_CHARGING_AUTO_APPROVER;
+      const branch = await hrFeedBranchLabel(driver?.default_branch_id || driver?.branch_id);
+      notifyHrFeed({
+        category: 'CHARGING',
+        title: auto ? 'Phiếu sạc tự động duyệt' : 'Phiếu sạc đã được duyệt',
+        person: {
+          name: driver?.full_name || driver?.employee_name || '',
+          code: driver?.employee_code || driver?.code || ticket.driver_id,
+          branch,
+        },
+        fields: [
+          { label: '📅 Ngày sạc', value: hrFeedDateLabel(ticket.requested_date) },
+          { label: '🔋 Mức pin', value: ticket.battery_level_pct != null ? `${ticket.battery_level_pct}%` : '' },
+          { label: '✅ Người duyệt', value: auto ? 'Bot tự động' : (opts?.approverLabel || ticket.director_approved_by || '') },
+          { label: '🕘 Duyệt lúc', value: formatVnDateTime(ticket.director_approved_at || new Date()) },
+          { label: '📝 Ghi chú', value: ticket.notes || '' },
+          { label: '🎫 Mã phiếu', value: ticket.ticket_id },
+        ],
+        dedupeKey: `ev-charging-approved:${ticket.ticket_id}`,
+      });
+    } catch { /* thông báo là best-effort, không chặn nghiệp vụ */ }
   };
 
   /**
@@ -7976,6 +8028,9 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       );
       // Realtime: cổng NV thấy kết quả duyệt + bảng công/HR tải lại ngay.
       broadcastUpdate('adjustments', { action: 'review', id: req.params.id, status });
+      // Gỡ nút Duyệt/Từ chối trên thẻ Telegram ở mọi nhóm Nội bộ ngay khi
+      // duyệt trên web — tránh tình trạng nhìn thẻ vẫn tưởng phiếu chưa xử lý.
+      void supportBotService.retireAdjustmentCards(req.params.id).catch(() => undefined);
       // Thông báo inbox cho NV (đúng mẫu swap) để chuông/thông báo hiện ngay.
       broadcastNotification({
         type: 'ADJUSTMENT',

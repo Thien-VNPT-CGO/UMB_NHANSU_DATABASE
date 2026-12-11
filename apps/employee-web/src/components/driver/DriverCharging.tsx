@@ -28,7 +28,7 @@ export function DriverCharging({ d }: { d: DriverData }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <ScreenTitle title="Phiếu sạc xe điện" sub="Tạo phiếu → Giám đốc hoặc Kế toán duyệt → sạc đúng ngày. Trạm sạc chỉ hiện trên lộ trình khi bạn có phiếu." />
+      <ScreenTitle title="Phiếu sạc xe điện" sub="Tạo phiếu → hệ thống tự động duyệt ngay → sạc đúng ngày. Trạm sạc chỉ hiện trên lộ trình khi bạn có phiếu." />
 
       {/* Đang sạc */}
       {active && active.charging_start_at && (
@@ -146,7 +146,7 @@ export function DriverCharging({ d }: { d: DriverData }) {
               style={{ padding: '10px 11px', fontSize: 13, borderRadius: 10, border: `1px solid ${DC.border}`, color: DC.ink }}
             />
             <div style={{ fontSize: 11, color: DC.muted, fontWeight: 600, lineHeight: 1.6 }}>
-              Tạo phiếu bất kỳ lúc nào — không cần chờ giao xong Văn phòng. Phiếu chuyển thẳng tới <b>Giám đốc hoặc Kế toán</b> duyệt rồi mới sạc được.
+              Tạo phiếu bất kỳ lúc nào — hệ thống <b>tự động duyệt ngay</b> khi gửi rồi mới sạc được.
             </div>
             <BigButton onClick={submit} disabled={!anchorShift || d.busy === 'ticket'}>
               {d.busy === 'ticket' ? 'ĐANG GỬI...' : 'GỬI PHIẾU SẠC'}
@@ -182,12 +182,14 @@ export function DriverCharging({ d }: { d: DriverData }) {
                 {t.hr_approved_at && (
                   <div style={{ fontSize: 10.5, color: DC.muted, fontWeight: 600, marginTop: 4 }}>
                     HR duyệt (bước cũ) {fmtTime(t.hr_approved_at)}
-                    {t.director_approved_at ? ` • GĐ/KT duyệt ${fmtTime(t.director_approved_at)}` : ''}
+                    {t.director_approved_at
+                      ? ` • ${t.director_approved_by === 'AUTO_BOT' ? 'Bot tự động duyệt' : 'GĐ/KT duyệt'} ${fmtTime(t.director_approved_at)}`
+                      : ''}
                   </div>
                 )}
                 {!t.hr_approved_at && t.director_approved_at && (
                   <div style={{ fontSize: 10.5, color: DC.muted, fontWeight: 600, marginTop: 4 }}>
-                    GĐ/Kế toán duyệt {fmtTime(t.director_approved_at)}
+                    {t.director_approved_by === 'AUTO_BOT' ? 'Bot tự động duyệt' : 'GĐ/Kế toán duyệt'} {fmtTime(t.director_approved_at)}
                   </div>
                 )}
                 {t.charging_start_at && (
@@ -211,7 +213,7 @@ export function DriverCharging({ d }: { d: DriverData }) {
         <div style={{ fontSize: 12, fontWeight: 900, color: DC.brandDark, marginBottom: 4 }}>Quy trình duyệt phiếu sạc</div>
         <div style={{ fontSize: 11.5, color: '#9D174D', lineHeight: 1.7, fontWeight: 600 }}>
           1. Tài xế tạo phiếu sạc trong ca.<br />
-          2. Phiếu chuyển thẳng tới Giám đốc hoặc Kế toán duyệt.<br />
+          2. Hệ thống tự động duyệt phiếu và báo lên nhóm Telegram vận hành.<br />
           3. Tài xế bấm bắt đầu sạc đúng ngày đăng ký — GPS ghim vị trí trạm.
         </div>
       </Card>

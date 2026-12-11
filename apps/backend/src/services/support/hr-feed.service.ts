@@ -29,6 +29,7 @@ export type HrFeedCategory =
   | 'INTERVIEW'
   | 'PROBATION'
   | 'SCHEDULE'
+  | 'CHARGING'
   | 'SYSTEM';
 
 export interface HrFeedField {
@@ -69,6 +70,7 @@ const CATEGORY_META: Record<HrFeedCategory, { icon: string; label: string }> = {
   INTERVIEW: { icon: '📅', label: 'Lịch phỏng vấn' },
   PROBATION: { icon: '🧪', label: 'Thử việc' },
   SCHEDULE: { icon: '📢', label: 'Lịch làm việc' },
+  CHARGING: { icon: '⚡', label: 'Phiếu sạc' },
   SYSTEM: { icon: '⚙️', label: 'Hệ thống' },
 };
 

@@ -135,6 +135,7 @@ function hasPhoto(adj: AdjustmentLike): boolean {
 export function formatAdjustmentCard(adj: AdjustmentLike, employee?: EmployeeLike | null): string {
   const meta = adjustmentKindMeta(adj?.reason || '');
   const id = String(adj?.adjustment_id || '');
+  const status = String(adj?.status || 'PENDING').toUpperCase();
   const name = employee?.full_name || (adj as any)?.full_name || 'Nhân viên';
   const code = employee?.employee_code || (adj as any)?.employee_code || adj?.employee_id || '';
   // Ưu tiên tên chi nhánh do bot tra từ danh mục; nếu chưa có thì hiện mã.
@@ -150,7 +151,7 @@ export function formatAdjustmentCard(adj: AdjustmentLike, employee?: EmployeeLik
   return [
     uiHeader(
       '🧾 <b>PHIẾU ĐIỀU CHỈNH CÔNG</b>',
-      `${meta.icon} ${meta.label} · ${statusChip(adj?.status || 'PENDING')}`,
+      `${meta.icon} ${meta.label} · ${statusChip(status)}`,
     ),
     '',
     uiCard([
@@ -170,7 +171,11 @@ export function formatAdjustmentCard(adj: AdjustmentLike, employee?: EmployeeLik
       `🕒 <b>Tạo lúc</b> · ${escapeHtml(formatVnDateTime(adj?.created_at))}`,
     ]),
     '',
-    uiTip('Admin · HR · Kế toán · Giám đốc bấm nút duyệt/từ chối rồi nhập PIN.'),
+    uiTip(status === 'PENDING'
+      ? 'Admin · HR · Kế toán · Giám đốc bấm nút duyệt/từ chối rồi nhập PIN.'
+      : status === 'APPROVED'
+        ? 'Phiếu đã được duyệt — không cần thao tác thêm.'
+        : 'Phiếu đã bị từ chối — không cần thao tác thêm.'),
   ].filter(Boolean).join('\n');
 }
 

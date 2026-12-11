@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { MockSheetsAdapter } from '../src/repositories/mock-sheets.adapter.js';
 import { EVRouteService } from '../src/services/milkroute/ev-route.service.js';
 import { EVShiftService } from '../src/services/milkroute/ev-shift.service.js';
-import { EVChargingService } from '../src/services/milkroute/ev-charging.service.js';
+import { EVChargingService, EV_CHARGING_AUTO_APPROVER } from '../src/services/milkroute/ev-charging.service.js';
 import { evStartShiftBody, evChargingStartBody } from '../src/validators/milkroute.validator.js';
 
 /**
@@ -127,7 +127,7 @@ test('Kết thúc ca: nới bán kính Xưởng 500m (GPS 150m vẫn đóng ca �
   assert.equal(updated.status, 'COMPLETED');
 });
 
-test('Tạo phiếu sạc: không cần check-in Văn phòng, phiếu đi thẳng Giám đốc/Kế toán duyệt', async () => {
+test('Tạo phiếu sạc: không cần check-in Văn phòng, bot tự động duyệt ngay', async () => {
   const { repo, charging, makeShift } = await setup();
   const shift = await makeShift();
   assert.equal(repo.evShiftCheckins.length, 0, 'chưa có check-in nào');
@@ -138,30 +138,58 @@ test('Tạo phiếu sạc: không cần check-in Văn phòng, phiếu đi thẳn
     batteryLevelPct: 22,
     notes: 'Sạc sau khi giao xong',
   });
-  assert.equal(ticket.status, 'PENDING_DIRECTOR', 'bỏ bước HR — chờ Giám đốc/Kế toán duyệt');
+  assert.equal(ticket.status, 'APPROVED', 'bot tự duyệt ngay khi tài xế tạo phiếu');
+  assert.equal(ticket.director_approved_by, EV_CHARGING_AUTO_APPROVER);
+  assert.ok(ticket.director_approved_at, 'ghi nhận mốc duyệt tự động');
   assert.equal(ticket.driver_id, 'EMP_DRIVER_S1');
   assert.equal(ticket.requested_date, shiftDate(1));
   assert.equal(repo.evChargingTickets.length, 1);
 });
 
+test('Tắt EV_CHARGING_AUTO_APPROVE: phiếu chờ Giám đốc/Kế toán duyệt như cũ', async () => {
+  const previous = process.env.EV_CHARGING_AUTO_APPROVE;
+  process.env.EV_CHARGING_AUTO_APPROVE = '0';
+  try {
+    const { charging, makeShift } = await setup();
+    const shift = await makeShift();
+
+    const ticket = await charging.createChargingTicket({
+      shiftId: shift.shift_id,
+      requestedDate: shiftDate(1),
+    });
+    assert.equal(ticket.status, 'PENDING_DIRECTOR', 'tắt tự duyệt → chờ duyệt tay');
+    assert.equal(ticket.director_approved_by, undefined);
+  } finally {
+    if (previous === undefined) delete process.env.EV_CHARGING_AUTO_APPROVE;
+    else process.env.EV_CHARGING_AUTO_APPROVE = previous;
+  }
+});
+
 test('Phiếu sạc: Kế toán/Giám đốc duyệt 1 cấp là sạc được (không qua HR)', async () => {
-  const { charging, makeShift } = await setup();
-  const shift = await makeShift();
+  const previous = process.env.EV_CHARGING_AUTO_APPROVE;
+  process.env.EV_CHARGING_AUTO_APPROVE = '0';
+  try {
+    const { charging, makeShift } = await setup();
+    const shift = await makeShift();
 
-  const ticket = await charging.createChargingTicket({
-    shiftId: shift.shift_id,
-    requestedDate: shiftDate(1),
-  });
-  // Không thể duyệt 2 lần / không có bước HR.
-  const approved = await charging.approveByDirector(ticket.ticket_id, 'ACC_FINANCE');
-  assert.equal(approved?.status, 'APPROVED');
-  assert.equal(approved?.director_approved_by, 'ACC_FINANCE');
-  assert.equal(approved?.hr_approved_at, undefined, 'không ghi nhận bước HR');
+    const ticket = await charging.createChargingTicket({
+      shiftId: shift.shift_id,
+      requestedDate: shiftDate(1),
+    });
+    // Không thể duyệt 2 lần / không có bước HR.
+    const approved = await charging.approveByDirector(ticket.ticket_id, 'ACC_FINANCE');
+    assert.equal(approved?.status, 'APPROVED');
+    assert.equal(approved?.director_approved_by, 'ACC_FINANCE');
+    assert.equal(approved?.hr_approved_at, undefined, 'không ghi nhận bước HR');
 
-  await assert.rejects(
-    () => charging.approveByDirector(ticket.ticket_id, 'ACC_FINANCE'),
-    /INVALID_STATUS/,
-  );
+    await assert.rejects(
+      () => charging.approveByDirector(ticket.ticket_id, 'ACC_FINANCE'),
+      /INVALID_STATUS/,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.EV_CHARGING_AUTO_APPROVE;
+    else process.env.EV_CHARGING_AUTO_APPROVE = previous;
+  }
 });
 
 test('Phiếu sạc cũ còn kẹt PENDING_HR vẫn được Giám đốc/Kế toán duyệt thay', async () => {
