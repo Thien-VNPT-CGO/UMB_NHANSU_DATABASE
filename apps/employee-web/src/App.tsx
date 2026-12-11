@@ -949,7 +949,10 @@ export function App() {
     setAnnouncementAudioId(null);
     setAnnouncementAudioBusy(id);
     try {
-      const res = await fetch(`${getApiBase()}${n?.audio_url || `/me/announcements/${encodeURIComponent(id)}/audio`}`, {
+      // POST: lần đầu server tự tạo giọng đọc từ chính nội dung thông báo,
+      // các lần sau trả file đã lưu (không tốn thêm hạn mức SaydiVoice).
+      const res = await fetch(`${getApiBase()}/me/notifications/${encodeURIComponent(id)}/audio`, {
+        method: 'POST',
         headers: { Authorization: `Bearer ${getAuthToken()}` },
       });
       if (!res.ok) {
@@ -8387,8 +8390,9 @@ export function App() {
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
                         {n.created_at ? new Date(n.created_at).toLocaleString('vi-VN') : ''}
                       </div>
-                      {/* SaydiVoice: nghe lại bản tin phát thanh (nếu Admin đã tạo giọng đọc). */}
-                      {n.has_audio && (
+                      {/* SaydiVoice: nghe BẤT KỲ thông báo nào — lần đầu server tự
+                          tạo giọng đọc từ chính Tiêu đề + Nội dung của thông báo. */}
+                      {(
                         <div style={{ marginTop: '8px' }}>
                           <button
                             type="button"

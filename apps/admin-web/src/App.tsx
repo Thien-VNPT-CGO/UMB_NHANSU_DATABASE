@@ -2852,7 +2852,8 @@ export function App() {
     setNotifAudioPlaying(null);
     setNotifAudioBusy(id);
     try {
-      const res = await fetch(`${getApiBase()}${notif?.audio_url || `/announcements/${encodeURIComponent(id)}/audio`}`, {
+      const res = await fetch(`${getApiBase()}/announcements/${encodeURIComponent(id)}/audio`, {
+        method: 'POST',
         headers: { Authorization: `Bearer ${getAuthToken()}` },
       });
       if (!res.ok) {
@@ -3822,7 +3823,7 @@ export function App() {
                                   <span style={{ color: 'var(--brand)', fontWeight: 700 }}>Xem chi tiết &rarr;</span>
                                 )}
                               </div>
-                                {notif.has_audio && (
+                                {(
                                   <button
                                     type="button"
                                     onClick={(e) => { e.stopPropagation(); void toggleAnnouncementAudio(notif); }}
@@ -5563,7 +5564,7 @@ export function App() {
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
                         Gửi tới: {notif.recipient_id} • Thời gian: {new Date(notif.created_at).toLocaleString('vi-VN')}
                       </div>
-                      {notif.has_audio && (
+                      {(
                         <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); void toggleAnnouncementAudio(notif); }}

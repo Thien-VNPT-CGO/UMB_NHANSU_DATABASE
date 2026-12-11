@@ -86,6 +86,21 @@ function audioMimeOf(format?: string, responseType?: string | null): string {
   }
 }
 
+/** Xoá emoji/link/markdown để giọng đọc tự nhiên hơn, giới hạn 4096 ký tự. */
+export function notificationSpeechText(title?: unknown, summary?: unknown): string {
+  const clean = (value: unknown): string => String(value ?? '')
+    // Bỏ URL (SaydiVoice sẽ đọc từng ký tự rất khó nghe).
+    .replace(/https?:\/\/\S+/gi, ' ')
+    // Bỏ ký hiệu markdown/trang trí thường gặp.
+    .replace(/[*_`#>|]+/g, ' ')
+    // Bỏ emoji & pictograph.
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const text = [clean(title), clean(summary)].filter(Boolean).join('. ');
+  return text.slice(0, MAX_INPUT_CHARS).trim();
+}
+
 /** Câu lỗi tiếng Việt thân thiện để UI hiển thị trực tiếp. */
 export function toVietnameseSaydiError(err: any): string {
   const status = Number(err?.status || 0);

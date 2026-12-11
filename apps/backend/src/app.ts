@@ -105,6 +105,7 @@ import {
   SaydivoiceService,
   cleanupAnnouncementAudioBefore,
   hasAnnouncementAudio,
+  notificationSpeechText,
   readAnnouncementAudio,
   saveAnnouncementAudio,
   toVietnameseSaydiError,
@@ -9678,6 +9679,56 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
     }
   });
 
+  // Admin/HR/MKT nghe nội dung BẤT KỲ thông báo nào. Lần đầu tự tạo giọng đọc
+  // từ Tiêu đề + Nội dung của chính thông báo rồi lưu lại; các lần sau dùng cache
+  // nên không tốn thêm hạn mức SaydiVoice.
+  app.post('/announcements/:id/audio', authMiddleware, requireRole(['DIRECTOR', 'ADMIN', 'HR', 'MARKETING']), validate({ params: idParams }), async (req, res) => {
+    try {
+      const id = String(req.params.id);
+      const cached = readAnnouncementAudio(id);
+      if (cached) {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', String(cached.length));
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        return res.send(cached);
+      }
+
+      if (!saydivoiceService.isEnabled()) {
+        return res.status(503).json({
+          error: 'SAYDI_NOT_CONFIGURED',
+          message: 'Chưa cấu hình SAYDI_API_KEY trên máy chủ nên chưa đọc được thông báo.',
+        });
+      }
+
+      const inboxes = await adapter.getInboxForRecipient('ALL');
+      const item: any = (inboxes || []).find(n =>
+        String(n?.notification_id || '') === id || String(n?.inbox_id || '') === id,
+      );
+      if (!item) {
+        return res.status(404).json({ error: 'ANNOUNCEMENT_NOT_FOUND', message: 'Không tìm thấy thông báo này.' });
+      }
+      const notificationId = String(item.notification_id || id);
+      const text = notificationSpeechText(item.title, item.summary);
+      if (!text) {
+        return res.status(400).json({ error: 'EMPTY_TEXT', message: 'Thông báo này không có nội dung để đọc.' });
+      }
+
+      const audio = await saydivoiceService.synthesize({ text });
+      saveAnnouncementAudio(notificationId, audio.buffer);
+      broadcastUpdate('notifications', { action: 'audio-ready', id: notificationId });
+      res.setHeader('Content-Type', audio.mime);
+      res.setHeader('Content-Length', String(audio.buffer.length));
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.send(audio.buffer);
+    } catch (err: any) {
+      console.warn('[saydivoice] announcement audio failed:', err?.message || err);
+      return res.status(Number(err?.status) === 429 ? 429 : 502).json({
+        error: 'ANNOUNCEMENT_AUDIO_FAILED',
+        message: toVietnameseSaydiError(err),
+      });
+    }
+  });
+
   // Nhân viên phát lại giọng đọc của thông báo nằm trong Hộp thư của mình.
   app.get('/me/announcements/:id/audio', authMiddleware, validate({ params: idParams }), async (req: AuthenticatedRequest, res) => {
     try {
@@ -9698,6 +9749,77 @@ export function createApp(sheetsAdapter?: GoogleSheetsAdapter) {
       return res.send(buffer);
     } catch (err: any) {
       res.status(500).json({ error: 'ANNOUNCEMENT_AUDIO_FAILED', message: err?.message || String(err) });
+    }
+  });
+
+  // Nhân viên nghe nội dung BẤT KỲ thông báo nào trong hộp thư của mình.
+  // Lần đầu sẽ tổng hợp giọng đọc từ chính Tiêu đề + Nội dung rồi lưu lại;
+  // các lần sau trả file đã lưu nên không tốn thêm hạn mức SaydiVoice.
+  app.post('/me/notifications/:id/audio', authMiddleware, validate({ params: idParams }), async (req: AuthenticatedRequest, res) => {
+    try {
+      const recipientId = req.user?.employeeId || req.user?.id;
+      if (!recipientId) return res.status(403).json({ error: 'NOT_AN_EMPLOYEE' });
+      const items = await notificationsService.getInbox(recipientId);
+      let item: any = (items || []).find(n =>
+        String(n.inbox_id || '') === req.params.id || String(n.notification_id || '') === req.params.id,
+      );
+      // Thông báo "Lịch kiểm tra đầu ra thử việc" được dựng động trong hộp thư
+      // (không nằm trong dữ liệu gốc) — dựng lại để vẫn đọc được.
+      if (!item && String(req.params.id).startsWith('PROBATION_ASSESSMENT:')) {
+        try {
+          const employeeId = String(req.user?.employeeId || '');
+          const all = await readAssessments();
+          const a: any = employeeId ? all[employeeId] : null;
+          const meetDate = String(a?.meetDate || '').slice(0, 10);
+          if (a && /^\d{4}-\d{2}-\d{2}$/.test(meetDate) && meetDate >= vnTodayISO() && !a.meetDone) {
+            const fmtDate = meetDate.split('-').reverse().join('/');
+            item = {
+              notification_id: `PROBATION_ASSESSMENT:${employeeId}`,
+              title: `Lịch kiểm tra đầu ra thử việc — ${a.meetTime || ''} ngày ${fmtDate}`,
+              summary: `Bạn được xếp kiểm tra đầu ra lúc ${a.meetTime || ''} ngày ${fmtDate} qua Google Meet. Bấm vào để xem link Meet!`,
+            };
+          }
+        } catch { /* chỉ bổ sung, không chặn giọng đọc */ }
+      }
+      if (!item) {
+        return res.status(404).json({ error: 'NOTIFICATION_NOT_FOUND', message: 'Không tìm thấy thông báo này trong hộp thư của bạn.' });
+      }
+
+      const notificationId = String(item.notification_id || req.params.id);
+      const cached = readAnnouncementAudio(notificationId);
+      if (cached) {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', String(cached.length));
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        return res.send(cached);
+      }
+
+      if (!saydivoiceService.isEnabled()) {
+        return res.status(503).json({
+          error: 'SAYDI_NOT_CONFIGURED',
+          message: 'Chưa cấu hình SAYDI_API_KEY trên máy chủ nên chưa đọc được thông báo.',
+        });
+      }
+
+      const text = notificationSpeechText(item.title, item.summary);
+      if (!text) {
+        return res.status(400).json({ error: 'EMPTY_TEXT', message: 'Thông báo này không có nội dung để đọc.' });
+      }
+
+      const audio = await saydivoiceService.synthesize({ text });
+      saveAnnouncementAudio(notificationId, audio.buffer);
+      // Các thiết bị khác của cùng nhân viên hiện nút nghe mà không phải F5.
+      broadcastUpdate('notifications', { action: 'audio-ready', id: notificationId });
+      res.setHeader('Content-Type', audio.mime);
+      res.setHeader('Content-Length', String(audio.buffer.length));
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.send(audio.buffer);
+    } catch (err: any) {
+      console.warn('[saydivoice] notification audio failed:', err?.message || err);
+      return res.status(Number(err?.status) === 429 ? 429 : 502).json({
+        error: 'NOTIFICATION_AUDIO_FAILED',
+        message: toVietnameseSaydiError(err),
+      });
     }
   });
 
