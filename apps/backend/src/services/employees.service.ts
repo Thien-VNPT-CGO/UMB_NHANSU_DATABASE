@@ -1755,6 +1755,12 @@ export class EmployeesService {
     if (updates.branch_name !== undefined) {
       allowed.branch_name = String(updates.branch_name || '').trim().slice(0, 200);
     }
+    // Ghi chú nội bộ của HR: cho phép chuỗi rỗng (= xóa ghi chú).
+    if (updates.hr_note !== undefined) {
+      allowed.hr_note = String(updates.hr_note ?? '').trim().slice(0, 1000);
+      allowed.hr_note_at = new Date().toISOString();
+      allowed.hr_note_by = actorId;
+    }
     // Đánh dấu ưu tiên vào việc (HR chọn sau khi phỏng vấn xong).
     // Cấp bậc VIP độc lập theo chi nhánh: cùng chi nhánh xếp hạng 1,2,3...
     // khác chi nhánh thì không so sánh (mỗi chi nhánh có bảng xếp hạng riêng).

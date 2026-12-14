@@ -4114,6 +4114,97 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
     }
   };
 
+  // Ghi chú nội bộ của HR về ứng viên (dùng chung tab Ứng viên mới + Lịch PV)
+  const [noteCand, setNoteCand] = useState<any | null>(null);
+  const [noteText, setNoteText] = useState('');
+  const [noteBusy, setNoteBusy] = useState(false);
+
+  const openCandNote = (c: any) => {
+    setNoteCand(c);
+    setNoteText(String(c?.hr_note || ''));
+  };
+
+  const handleSaveCandNote = async () => {
+    if (!noteCand || noteBusy) return;
+    const note = noteText.trim();
+    setNoteBusy(true);
+    try {
+      await apiRequest(`/applications/${noteCand.submission_id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ hr_note: note }),
+      });
+      showToast(note
+        ? `🗒️ Đã lưu ghi chú cho ${noteCand.full_name || noteCand.submission_id}!`
+        : `Đã xóa ghi chú của ${noteCand.full_name || noteCand.submission_id}.`);
+      setNoteCand(null);
+      if (onRefreshData) {
+        try { await onRefreshData(); } catch {}
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Lưu ghi chú thất bại!');
+    } finally {
+      setNoteBusy(false);
+    }
+  };
+
+  const renderCandNotePreview = (c: any, align: 'left' | 'right') => c?.hr_note ? (
+    <div
+      onClick={() => openCandNote(c)}
+      title={String(c.hr_note)}
+      style={{
+        marginTop: '6px', marginLeft: align === 'right' ? 'auto' : undefined, maxWidth: '280px',
+        padding: '5px 8px', borderRadius: '6px', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A',
+        color: '#78350F', fontSize: '11px', lineHeight: 1.45, textAlign: 'left', cursor: 'pointer',
+        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', overflow: 'hidden',
+        display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical',
+      }}
+    >
+      {String(c.hr_note)}
+    </div>
+  ) : null;
+
+  const renderCandNoteModal = () => {
+    if (!noteCand) return null;
+    const changed = noteText.trim() !== String(noteCand.hr_note || '').trim();
+    const canSave = changed && !noteBusy;
+    return (
+      <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+        <div role="dialog" aria-modal="true" aria-label="Ghi chú ứng viên" style={{ backgroundColor: '#FFF', borderRadius: '14px', maxWidth: '480px', width: '100%', overflow: 'hidden' }}>
+          <div style={{ padding: '16px 20px', backgroundColor: '#F59E0B', color: '#FFF', fontWeight: 800, fontSize: '15px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>🗒️ Ghi chú: {noteCand.full_name || noteCand.submission_id}</span>
+            <button onClick={() => setNoteCand(null)} disabled={noteBusy} aria-label="Đóng" style={{ border: 'none', background: 'rgba(255,255,255,0.25)', color: '#FFF', fontSize: '15px', cursor: 'pointer', borderRadius: '6px', padding: '2px 8px' }}>✕</button>
+          </div>
+          <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <textarea
+              autoFocus
+              rows={6}
+              maxLength={1000}
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              disabled={noteBusy}
+              aria-label="Nội dung ghi chú"
+              placeholder="VD: Đã gọi, hẹn gọi lại sau 18h. Muốn làm ca tối, có xe máy..."
+              style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '13px', lineHeight: 1.5, fontFamily: 'inherit', resize: 'vertical' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: '11px', color: '#64748B' }}>
+              <span>
+                Chỉ Admin và HR xem được. Để trống rồi lưu để xóa ghi chú.
+                {noteCand.hr_note_at ? ` Cập nhật: ${new Date(noteCand.hr_note_at).toLocaleString('vi-VN')}` : ''}
+              </span>
+              <span style={{ whiteSpace: 'nowrap' }}>{noteText.length}/1000</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button onClick={() => setNoteCand(null)} disabled={noteBusy} style={{ padding: '10px 16px', borderRadius: '8px', backgroundColor: '#F1F5F9', color: '#475569', fontSize: '13px', fontWeight: 700, border: 'none', cursor: 'pointer' }}>Hủy</button>
+              <button onClick={handleSaveCandNote} disabled={!canSave} style={{ padding: '10px 20px', borderRadius: '8px', backgroundColor: canSave ? '#F59E0B' : '#CBD5E1', color: '#FFF', fontSize: '13px', fontWeight: 800, border: 'none', cursor: canSave ? 'pointer' : 'not-allowed' }}>
+                {noteBusy ? '⏳ Đang lưu...' : '💾 Lưu ghi chú'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const handleCreateScheduleAndInvite = async () => {
     if (!inviteCandidateId) {
       showToast('Vui lòng chọn ứng viên!');
@@ -5843,6 +5934,13 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
                                 >
                                   👁 Chi Tiết
                                 </button>
+                                <button
+                                  style={{ ...btn, backgroundColor: (c as any).hr_note ? '#FDE68A' : '#FFFBEB', color: '#92400E', border: '1px solid #FCD34D' }}
+                                  onClick={() => openCandNote(c)}
+                                  title={(c as any).hr_note ? `Ghi chú của HR: ${(c as any).hr_note}` : 'Thêm ghi chú của HR về ứng viên này'}
+                                >
+                                  {(c as any).hr_note ? '🗒️ Sửa ghi chú' : '🗒️ Ghi chú'}
+                                </button>
                                 {rowRejected ? (
                                   <button
                                     style={{ ...btn, backgroundColor: '#FEF3C7', color: '#92400E' }}
@@ -5887,6 +5985,7 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
                               </>);
                             })()}
                           </div>
+                          {renderCandNotePreview(c, 'left')}
                         </td>
                       </tr>
                     );
@@ -5896,6 +5995,8 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
             </table>
           </div>
         </div>
+
+        {renderCandNoteModal()}
 
         {/* MODAL XEM CHI TIẾT ĐẦY ĐỦ 16 CỘT CỦA ỨNG VIÊN */}
         {selectedCandidateDetail && (
@@ -7299,6 +7400,13 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
                                 <span style={{ fontSize: '11px', color: '#059669', fontWeight: 700 }}>✅ Đã duyệt NV</span>
                               )}
                               <button
+                                style={{ ...btn2, backgroundColor: (c as any).hr_note ? '#FDE68A' : '#FFFBEB', color: '#92400E', border: '1px solid #FCD34D' }}
+                                onClick={() => openCandNote(c)}
+                                title={(c as any).hr_note ? `Ghi chú của HR: ${(c as any).hr_note}` : 'Thêm ghi chú của HR về ứng viên này'}
+                              >
+                                {(c as any).hr_note ? '🗒️ Sửa ghi chú' : '🗒️ Ghi chú'}
+                              </button>
+                              <button
                                 disabled={candDelBusyId === c.submission_id}
                                 style={{ ...btn2, backgroundColor: '#EF4444', color: '#FFF' }}
                                 onClick={async () => {
@@ -7329,6 +7437,7 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
                             </div>
                           );
                         })()}
+                        {renderCandNotePreview(c, 'right')}
                       </td>
                     </tr>
                   ))
@@ -7508,6 +7617,7 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
             </div>
           );
         })()}
+        {renderCandNoteModal()}
         {/* MODAL KẾT QUẢ DUYỆT THỬ VIỆC (mã NV + PIN trao tay) */}
         {approveResult && (
           <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>

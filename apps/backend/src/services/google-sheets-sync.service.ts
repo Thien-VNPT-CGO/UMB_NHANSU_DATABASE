@@ -438,6 +438,7 @@ export const SHEETS_DEFINITIONS: SheetDefinition[] = [
       'Khung Giờ Đề Xuất',
       'Ghi Chú Đề Xuất',
       'Lý Do Danh Sách Đen',
+      'Ghi Chú HR',
     ],
   },
   {
@@ -4826,6 +4827,10 @@ export class GoogleSheetsSyncService {
             // (~10s) sẽ xóa mất toàn bộ VIP/VIP rank.
             const vip = prev.vip === true;
             const vipRank = vip ? (Number(prev.vip_rank) || 0) : undefined;
+            // Ghi chú HR là nhận xét về đúng một người: `prev` có thể được ghép theo
+            // vị trí dòng (Sheet bị chèn/sắp xếp) nên chỉ giữ khi trùng SĐT + tên.
+            const notePrev: any = candidateIdentityKey(prev.phone_normalized || prev.phone, prev.full_name)
+              === candidateIdentityKey(phoneNormalized, fullName) ? prev : {};
             // Cột "Zalo Thư Mời" trên form gốc là cột trống (prompt Zalo OA) —
             // chỉ nhận giá trị nếu là mã trạng thái thật, còn lại coi là ghi chú.
             const zaloSrc = parseZaloInviteCell(getVal(colZaloStatus));
@@ -4846,6 +4851,10 @@ export class GoogleSheetsSyncService {
               interview_proposed_at: (prev as any).interview_proposed_at || undefined,
               blacklist_reason: (prev as any).blacklist_reason || undefined,
               blacklist_at: (prev as any).blacklist_at || undefined,
+              // Giữ cả chuỗi rỗng: '' nghĩa là HR đã xóa, không lấy lại từ master cũ.
+              hr_note: notePrev.hr_note ?? undefined,
+              hr_note_at: notePrev.hr_note_at || undefined,
+              hr_note_by: notePrev.hr_note_by || undefined,
               // Mốc thời điểm vào tab Vắng PV / Từ chối — dùng để tự xóa sau 48h.
               // Form gốc không có cột này nên phải giữ từ bộ nhớ qua mỗi lần pull.
               no_show_at: (prev as any).no_show_at || undefined,
@@ -5067,6 +5076,14 @@ export class GoogleSheetsSyncService {
                 if (mPropNote) (c as any).interview_proposed_note = mPropNote;
                 const mBlacklist = nz(mr[30]);
                 if (mBlacklist) (c as any).blacklist_reason = mBlacklist;
+                // Ghi chú HR (cột 31): bộ nhớ là nguồn đúng, master chỉ khôi phục khi
+                // bộ nhớ chưa từng có (restart trắng) và dòng đúng là của người này.
+                const mNote = nz(mr[31]);
+                if (mNote && (c as any).hr_note === undefined
+                  && candidateIdentityKey(canonicalPhone(String(mr[6] || '')), mr[1])
+                    === candidateIdentityKey(c.phone_normalized, c.full_name)) {
+                  (c as any).hr_note = mNote;
+                }
               }
               // Hồ sơ đã bị ẩn tự động nhưng sau đó HR đã xếp lịch/chấm điểm:
               // bỏ cờ ẩn để hồ sơ hiện lại (tombstone không còn hiệu lực).
@@ -5946,6 +5963,7 @@ export class GoogleSheetsSyncService {
           (c as any).interview_proposed_time_slot || '',
           (c as any).interview_proposed_note || '',
           (c as any).blacklist_reason || '',
+          (c as any).hr_note || '',
         ]);
         // RAW: cột SĐT/CCCD/"Năm Sinh" phải giữ đúng chuỗi form gửi lên.
         await this.pushTabSafe(details, 'candidates', 'FROM_NHAN_VIEN', candHeaders, candRows, 'RAW');
@@ -6549,6 +6567,7 @@ export class GoogleSheetsSyncService {
       (c as any).interview_proposed_time_slot || '',
       (c as any).interview_proposed_note || '',
       (c as any).blacklist_reason || '',
+      (c as any).hr_note || '',
     ]);
     await this.overwriteSheetData('FROM_NHAN_VIEN', candHeaders, candRows, false, 'RAW');
     return candRows.length;

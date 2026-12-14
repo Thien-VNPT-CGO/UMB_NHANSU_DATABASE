@@ -177,6 +177,7 @@ export const candidateUpdateBody = z.object({
   preferred_branch_id: optString(32),
   branch_name: optString(200),
   status: optString(16),
+  hr_note: optString(1000),
 }).passthrough();
 
 export const candidateScoreBody = z.object({

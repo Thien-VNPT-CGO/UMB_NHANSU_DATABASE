@@ -33,6 +33,7 @@ test('pushCandidatesTab giữ đủ cột đề xuất lịch mới + lý do dan
         full_name: 'Trần Văn B',
         status: 'BLACKLIST',
         blacklist_reason: 'Xác nhận nhưng không đến PV',
+        hr_note: 'Đã gọi 2 lần không nghe máy',
       },
     ],
   };
@@ -54,6 +55,7 @@ test('pushCandidatesTab giữ đủ cột đề xuất lịch mới + lý do dan
   assert.equal(headers[28], 'Khung Giờ Đề Xuất');
   assert.equal(headers[29], 'Ghi Chú Đề Xuất');
   assert.equal(headers[30], 'Lý Do Danh Sách Đen');
+  assert.equal(headers[31], 'Ghi Chú HR');
 
   assert.equal(rowA[26], 'Bận việc gia đình');
   assert.equal(rowA[27], '2026-11-20');
@@ -61,4 +63,6 @@ test('pushCandidatesTab giữ đủ cột đề xuất lịch mới + lý do dan
   assert.equal(rowA[29], 'Chỉ rảnh buổi chiều');
 
   assert.equal(rowB[30], 'Xác nhận nhưng không đến PV');
+  assert.equal(rowA[31], '');
+  assert.equal(rowB[31], 'Đã gọi 2 lần không nghe máy');
 });

@@ -198,4 +198,8 @@ export interface CandidateApplication {
   /** Mốc thời điểm vào Danh sách đen — tự xóa khỏi hệ thống sau 72h. */
   blacklist_at?: string;
   blacklist_reason?: string;
+  /** Ghi chú nội bộ của HR về ứng viên (tối đa 1000 ký tự). '' = HR đã xóa ghi chú. */
+  hr_note?: string;
+  hr_note_at?: string;
+  hr_note_by?: string;
 }
