@@ -411,6 +411,12 @@ button:active:not(:disabled) {
   box-shadow: 0 1px 0 var(--border);
 }
 
+/* Thanh "Lich Phong Van Tuyen Dung" dung yen khi cuon trang. top -24px bu padding
+   24px cua khung cuon chinh de khong ho khe. Man hinh nho: cuon binh thuong. */
+@media (min-width: 769px) and (min-height: 500px) {
+  .ubm-pv-sticky-bar { position: sticky; top: -24px; z-index: 5; background: #FFF; box-shadow: 0 2px 6px rgba(15,23,42,.06); }
+}
+
 /* ========================================================================= */
 /* SPOOKY-CUTE HALLOWEEN THEME (HR ADMIN PORTAL V5.1)                        */
 /* ========================================================================= */

@@ -6926,7 +6926,9 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
         {/* ========================================================================= */}
         {/* DANH SÁCH LỊCH PHỎNG VẤN & TRẠNG THÁI GỬI QUA ZALO CÁ NHÂN */}
         {/* ========================================================================= */}
-        <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.04)', overflow: 'hidden' }}>
+        <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(0,0,0,0.04)', overflow: 'clip' }}>
+          {/* Tiêu đề + bộ lọc + tab đứng yên khi cuộn (overflow 'clip' để sticky hoạt động) */}
+          <div className="ubm-pv-sticky-bar">
           <div style={{ padding: '12px 18px', borderBottom: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', backgroundColor: '#FAFAFA' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <strong style={{ fontSize: '14px', color: '#1E293B' }}>Lịch Phỏng Vấn Tuyển Dụng</strong>
@@ -7000,6 +7002,7 @@ export const RoleViews: React.FC<RoleViewsProps> = ({
                 </button>
               );
             })}
+          </div>
           </div>
 
           {pvTab === 'WAIT_PROPOSAL' && pvTabRows.length > 0 && (
